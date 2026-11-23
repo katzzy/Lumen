@@ -2,6 +2,8 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using Lumen.Models;
+using Lumen.Serial;
 using Lumen.Terminal;
 using Lumen.Transfer;
 using Microsoft.Win32;
@@ -108,22 +110,47 @@ public partial class FileTransferView : UserControl
             return;
         }
 
-        if (SendMode && !File.Exists(path))
+        TransferOptions options;
+        try
         {
-            ErrorText.Text = "发送文件不存在";
+            if (SendMode)
+            {
+                if (!File.Exists(path))
+                {
+                    ErrorText.Text = "发送文件不存在";
+                    return;
+                }
+            }
+            else if (Directory.Exists(path))
+            {
+                // YMODEM names the file, so the overwrite question can only be
+                // asked for the fallback name the engine would use.
+                var fallback = Path.Combine(path, "received.bin");
+                if (File.Exists(fallback) && !ConfirmOverwrite(fallback)) return;
+            }
+            else
+            {
+                var directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+                // The path may be pre-filled or typed, not only picked in the
+                // dialog, so the overwrite prompt cannot rely on SaveFileDialog.
+                if (File.Exists(path) && !ConfirmOverwrite(path)) return;
+            }
+
+            int baud = _session.Transport is SerialConnection serial
+                ? serial.Config.BaudRate
+                : SerialConfig.DefaultBaudRate;
+            options = new TransferOptions(
+                Protocol,
+                SendMode ? TransferDirection.Send : TransferDirection.Receive,
+                path,
+                baud);
+        }
+        catch (Exception ex)
+        {
+            ErrorText.Text = $"路径无效：{ex.Message}";
             return;
         }
-
-        if (!SendMode)
-        {
-            var directory = Path.GetDirectoryName(path);
-            if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
-        }
-
-        var options = new TransferOptions(
-            Protocol,
-            SendMode ? TransferDirection.Send : TransferDirection.Receive,
-            path);
 
         _running = true;
         SetRunningUi(true);
@@ -166,6 +193,19 @@ public partial class FileTransferView : UserControl
             _cts = null;
             SetRunningUi(false);
         }
+    }
+
+    private bool ConfirmOverwrite(string path)
+    {
+        var owner = Window.GetWindow(this);
+        var result = MessageBox.Show(
+            owner,
+            $"文件已存在，是否覆盖？{Environment.NewLine}{Environment.NewLine}{path}",
+            "Lumen Terminal",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+        return result == MessageBoxResult.Yes;
     }
 
     private void OnProgress(TransferProgress progressValue)

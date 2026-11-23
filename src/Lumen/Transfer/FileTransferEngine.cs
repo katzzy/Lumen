@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Lumen.Models;
 
 namespace Lumen.Transfer;
 
@@ -18,9 +19,20 @@ public static class FileTransferEngine
     private const byte CRC_REQUEST = 0x43;
     private const byte SUB = 0x1A;
 
+    /// <summary>Minimum time to wait for an answer, on top of the wire time.</summary>
     private const int BlockTimeoutMs = 10000;
     private const int HandshakeTimeoutMs = 60000;
     private const int MaxRetries = 10;
+    /// <summary>Consecutive damaged blocks tolerated before the transfer aborts.</summary>
+    private const int MaxConsecutiveErrors = 20;
+    private const int CancelFollowupTimeoutMs = 1000;
+    /// <summary>Quiet period that ends the drain before a NAK.</summary>
+    private const int SilenceTimeoutMs = 50;
+    private const int MaxResponseTimeoutMs = 120000;
+    private const int BlockSizeSmall = 128;
+    private const int BlockSizeLarge = 1024;
+    private const string DefaultFileName = "received.bin";
+    private const string PartSuffix = ".part";
 
     private readonly record struct Packet(byte Sequence, byte[] Data, bool CrcValid);
 
@@ -39,11 +51,6 @@ public static class FileTransferEngine
                 await SendAsync(options, channel, progress, token).ConfigureAwait(false);
             else
                 await ReceiveAsync(options, channel, progress, token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            await TryCancelAsync(channel).ConfigureAwait(false);
-            throw;
         }
         catch
         {
@@ -66,12 +73,16 @@ public static class FileTransferEngine
         if (ymodem)
         {
             await WaitForCrcHandshakeAsync(channel, HandshakeTimeoutMs, token).ConfigureAwait(false);
+            // Whatever the receiver repeated while waiting (usually more 'C') is
+            // stale: leaving it queued makes the first block look resent.
+            await DrainInputAsync(channel, token).ConfigureAwait(false);
         }
         else
         {
             // The receiver decides between CRC and checksum via 'C' / NAK,
             // including when the user explicitly selects the checksum variant.
             useCrc = await WaitForReceiverAsync(channel, token).ConfigureAwait(false);
+            await DrainInputAsync(channel, token).ConfigureAwait(false);
         }
 
         await using var stream = new FileStream(
@@ -79,8 +90,8 @@ public static class FileTransferEngine
             8192, FileOptions.SequentialScan);
 
         int blockSize = options.Protocol is TransferProtocol.Xmodem or TransferProtocol.XmodemChecksum
-            ? 128
-            : 1024;
+            ? BlockSizeSmall
+            : BlockSizeLarge;
         int sequence = 1;
         int blocks = 0;
         int retries = 0;
@@ -91,8 +102,11 @@ public static class FileTransferEngine
         {
             var header = BuildYmodemHeader(options.FilePath, total);
             retries += await SendPacketWithRetryAsync(
-                channel, BuildPacket(false, 0, header, true), "文件头", token).ConfigureAwait(false);
-            await WaitForCrcHandshakeAsync(channel, BlockTimeoutMs, token).ConfigureAwait(false);
+                channel, BuildPacket(false, 0, header, true), "文件头", options, token,
+                allowCrcRestart: true).ConfigureAwait(false);
+            await WaitForCrcHandshakeAsync(
+                channel, ResponseTimeoutFor(0, options), token).ConfigureAwait(false);
+            await DrainInputAsync(channel, token).ConfigureAwait(false);
         }
 
         var buffer = new byte[blockSize];
@@ -103,9 +117,9 @@ public static class FileTransferEngine
             if (read == 0) break;
 
             if (read < blockSize) Array.Fill(buffer, SUB, read, blockSize - read);
-            var packet = BuildPacket(blockSize == 1024, (byte)sequence, buffer, useCrc);
+            var packet = BuildPacket(blockSize == BlockSizeLarge, (byte)sequence, buffer, useCrc);
             retries += await SendPacketWithRetryAsync(
-                channel, packet, $"第 {blocks + 1} 块", token).ConfigureAwait(false);
+                channel, packet, $"第 {blocks + 1} 块", options, token).ConfigureAwait(false);
 
             sent += read;
             blocks++;
@@ -114,13 +128,17 @@ public static class FileTransferEngine
                 sent, total, blocks, retries, $"已发送 {sent}/{total} 字节"));
         }
 
-        retries += await SendEotAsync(channel, token).ConfigureAwait(false);
+        retries += await SendEotAsync(channel, options, token).ConfigureAwait(false);
 
         if (ymodem)
         {
-            var empty = new byte[128];
+            // The batch only ends after the receiver asks for the next header.
+            await WaitForCrcHandshakeAsync(
+                channel, ResponseTimeoutFor(BlockSizeLarge, options), token).ConfigureAwait(false);
+            await DrainInputAsync(channel, token).ConfigureAwait(false);
+            var empty = new byte[BlockSizeSmall];
             retries += await SendPacketWithRetryAsync(
-                channel, BuildPacket(false, 0, empty, true), "结束块", token).ConfigureAwait(false);
+                channel, BuildPacket(false, 0, empty, true), "结束块", options, token).ConfigureAwait(false);
         }
 
         progress?.Report(new TransferProgress(total, total, blocks, retries, "发送完成"));
@@ -134,114 +152,231 @@ public static class FileTransferEngine
     {
         bool ymodem = options.Protocol == TransferProtocol.Ymodem;
         bool checksum = options.Protocol == TransferProtocol.XmodemChecksum;
-        var path = options.FilePath;
-        if (Directory.Exists(path)) path = Path.Combine(path, "received.bin");
 
-        await using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
+        // A directory target is resolved later: the YMODEM header carries the
+        // sender's file name. Data goes to a .part file so a cancelled or failed
+        // transfer never truncates an existing file.
+        bool targetIsDirectory = Directory.Exists(options.FilePath);
+        string finalPath = targetIsDirectory
+            ? Path.Combine(options.FilePath, DefaultFileName)
+            : options.FilePath;
+        string partPath = finalPath + PartSuffix;
+
         bool first = true;
         bool headerDone = !ymodem;
         int expectedBlock = 1;
         int blocks = 0;
         int retries = 0;
+        int consecutiveErrors = 0;
         long received = 0;
         long total = 0;
+        FileStream? stream = null;
 
-        while (true)
+        async Task RetryAsync()
         {
-            token.ThrowIfCancellationRequested();
-
-            int header = first
-                ? await ReceiveHandshakeAsync(channel, checksum, token).ConfigureAwait(false)
-                : await ReadByteAsync(channel, BlockTimeoutMs, token).ConfigureAwait(false);
-            first = false;
-
-            if (header < 0) throw new TransferException("等待数据包超时。");
-            if (header == CAN) throw new TransferException("发送方已取消传输。");
-
-            if (header == EOT)
+            if (++consecutiveErrors > MaxConsecutiveErrors)
             {
-                await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
-                if (ymodem) await FinishYmodemReceiveAsync(channel, token).ConfigureAwait(false);
-                break;
+                throw new TransferException("连续收到损坏的数据块，传输已中止。");
             }
+            retries++;
+            // Let the line fall quiet first, otherwise the NAK answers a stale
+            // byte of the damaged block instead of the sender's retransmission.
+            await DrainInputAsync(channel, token).ConfigureAwait(false);
+            await WriteByteAsync(channel, NAK, token).ConfigureAwait(false);
+        }
 
-            if (header != SOH && header != STX)
+        try
+        {
+            while (true)
             {
-                retries++;
-                await WriteByteAsync(channel, NAK, token).ConfigureAwait(false);
-                continue;
-            }
+                token.ThrowIfCancellationRequested();
 
-            int dataSize = header == STX ? 1024 : 128;
-            var packet = await ReadPacketAsync(channel, dataSize, checksum, token).ConfigureAwait(false);
-            if (packet is null)
-            {
-                retries++;
-                await WriteByteAsync(channel, NAK, token).ConfigureAwait(false);
-                continue;
-            }
+                int header = first
+                    ? await ReceiveHandshakeAsync(channel, checksum, token).ConfigureAwait(false)
+                    : await ReadByteAsync(channel, ResponseTimeoutFor(0, options), token).ConfigureAwait(false);
+                first = false;
 
-            var value = packet.Value;
-            if (!value.CrcValid)
-            {
-                retries++;
-                await WriteByteAsync(channel, NAK, token).ConfigureAwait(false);
-                continue;
-            }
+                if (header < 0)
+                {
+                    // One silent block is a lost packet, not a dead transfer.
+                    await RetryAsync().ConfigureAwait(false);
+                    continue;
+                }
 
-            if (ymodem && !headerDone && value.Sequence == 0)
-            {
-                if (value.Data.Length == 0 || value.Data[0] == 0)
+                if (header == CAN)
+                {
+                    if (await IsCancelSequenceAsync(channel, token).ConfigureAwait(false))
+                    {
+                        throw new TransferException("发送方已取消传输。");
+                    }
+                    await RetryAsync().ConfigureAwait(false);
+                    continue;
+                }
+
+                if (header == EOT)
                 {
                     await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+                    if (ymodem)
+                    {
+                        await FinishYmodemReceiveAsync(channel, options, token).ConfigureAwait(false);
+                    }
                     break;
                 }
 
-                ParseYmodemHeader(value.Data, out var fileName, out total);
-                headerDone = true;
-                await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
-                await WriteByteAsync(channel, CRC_REQUEST, token).ConfigureAwait(false);
-                progress?.Report(new TransferProgress(
-                    0, total, blocks, retries, $"接收 {fileName}…"));
-                continue;
-            }
-
-            if (value.Sequence == (byte)expectedBlock)
-            {
-                int writeCount = value.Data.Length;
-                if (total > 0)
+                if (header != SOH && header != STX)
                 {
-                    writeCount = (int)Math.Min(writeCount, Math.Max(0, total - received));
+                    await RetryAsync().ConfigureAwait(false);
+                    continue;
                 }
 
-                if (writeCount > 0)
+                int dataSize = header == STX ? BlockSizeLarge : BlockSizeSmall;
+                var packet = await ReadPacketAsync(channel, dataSize, checksum, token).ConfigureAwait(false);
+                if (packet is null || !packet.Value.CrcValid)
                 {
-                    await stream.WriteAsync(value.Data.AsMemory(0, writeCount), token).ConfigureAwait(false);
-                    received += writeCount;
+                    await RetryAsync().ConfigureAwait(false);
+                    continue;
                 }
 
-                expectedBlock = (expectedBlock + 1) & 0xFF;
-                blocks++;
-                await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
-                progress?.Report(new TransferProgress(
-                    received, total, blocks, retries,
-                    total > 0 ? $"已接收 {received}/{total} 字节" : $"已接收 {received} 字节"));
+                var value = packet.Value;
+                consecutiveErrors = 0;
+
+                if (ymodem && !headerDone && value.Sequence == 0)
+                {
+                    if (value.Data.Length == 0 || value.Data[0] == 0)
+                    {
+                        await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+                        headerDone = true;
+                        break;
+                    }
+
+                    ParseYmodemHeader(value.Data, out var fileName, out total);
+                    if (targetIsDirectory)
+                    {
+                        // Header names come from the peer: keep the file name only.
+                        finalPath = Path.Combine(options.FilePath, SanitizeReceivedName(fileName));
+                        partPath = finalPath + PartSuffix;
+                    }
+
+                    headerDone = true;
+                    await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+                    await WriteByteAsync(channel, CRC_REQUEST, token).ConfigureAwait(false);
+                    progress?.Report(new TransferProgress(
+                        0, total, blocks, retries, $"接收 {Path.GetFileName(finalPath)}…"));
+                    continue;
+                }
+
+                if (value.Sequence == (byte)expectedBlock)
+                {
+                    stream ??= OpenPart(partPath);
+                    int writeCount = value.Data.Length;
+                    if (total > 0)
+                    {
+                        writeCount = (int)Math.Min(writeCount, Math.Max(0, total - received));
+                    }
+
+                    if (writeCount > 0)
+                    {
+                        await stream.WriteAsync(value.Data.AsMemory(0, writeCount), token).ConfigureAwait(false);
+                        received += writeCount;
+                    }
+
+                    expectedBlock = (expectedBlock + 1) & 0xFF;
+                    blocks++;
+                    await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+                    progress?.Report(new TransferProgress(
+                        received, total, blocks, retries,
+                        total > 0 ? $"已接收 {received}/{total} 字节" : $"已接收 {received} 字节"));
+                }
+                else if (value.Sequence == ((expectedBlock - 1) & 0xFF))
+                {
+                    // The sender missed our ACK; repeat it without writing the block again.
+                    await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await RetryAsync().ConfigureAwait(false);
+                }
             }
-            else if (value.Sequence == ((expectedBlock - 1) & 0xFF))
+
+            if (stream is not null)
             {
-                // The sender missed our ACK; repeat it without writing the block again.
-                await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+                await stream.FlushAsync(token).ConfigureAwait(false);
+                await stream.DisposeAsync().ConfigureAwait(false);
+                stream = null;
             }
             else
             {
-                retries++;
-                await WriteByteAsync(channel, NAK, token).ConfigureAwait(false);
+                // Header-only YMODEM batch: the receiver still expects a file.
+                Directory.CreateDirectory(Path.GetDirectoryName(partPath) ?? ".");
+                await File.WriteAllBytesAsync(partPath, Array.Empty<byte>(), token).ConfigureAwait(false);
             }
+
+            File.Move(partPath, finalPath, overwrite: true);
+        }
+        catch
+        {
+            if (stream is not null)
+            {
+                try
+                {
+                    await stream.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // ignore
+                }
+                stream = null;
+            }
+            TryDelete(partPath);
+            throw;
         }
 
-        await stream.FlushAsync(token).ConfigureAwait(false);
         progress?.Report(new TransferProgress(
             received, total > 0 ? total : received, blocks, retries, "接收完成"));
+    }
+
+    private static FileStream OpenPart(string partPath)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(partPath) ?? ".");
+        return new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.Read);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch (Exception ex)
+        {
+            App.LogError("transfer cleanup", ex);
+        }
+    }
+
+    /// <summary>Header names are untrusted input: never let one escape the target directory.</summary>
+    internal static string SanitizeReceivedName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return DefaultFileName;
+
+        var value = name.Trim();
+        int nul = value.IndexOf('\0');
+        if (nul >= 0) value = value[..nul];
+
+        string fileName;
+        try
+        {
+            fileName = Path.GetFileName(value);
+        }
+        catch (ArgumentException)
+        {
+            return DefaultFileName;
+        }
+
+        if (string.IsNullOrWhiteSpace(fileName)) return DefaultFileName;
+        if (fileName is "." or "..") return DefaultFileName;
+        if (Path.IsPathRooted(fileName)) return DefaultFileName;
+        if (fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return DefaultFileName;
+        return fileName;
     }
 
     private static async Task<int> ReceiveHandshakeAsync(
@@ -259,18 +394,29 @@ public static class FileTransferEngine
         throw new TransferException("等待发送方超时，请确认设备已开始发送文件。");
     }
 
-    private static async Task FinishYmodemReceiveAsync(ITransferChannel channel, CancellationToken token)
+    private static async Task FinishYmodemReceiveAsync(
+        ITransferChannel channel, TransferOptions options, CancellationToken token)
     {
         await channel.WriteAsync(new[] { CRC_REQUEST }, token).ConfigureAwait(false);
-        int header = await ReadByteAsync(channel, 3000, token).ConfigureAwait(false);
-        if (header is not (SOH or STX)) return;
 
-        int dataSize = header == STX ? 1024 : 128;
-        var packet = await ReadPacketAsync(channel, dataSize, checksum: false, token).ConfigureAwait(false);
-        if (packet is null || !packet.Value.CrcValid || packet.Value.Sequence != 0) return;
-        if (packet.Value.Data.Length == 0 || packet.Value.Data[0] == 0)
+        for (int attempt = 0; attempt <= MaxRetries; attempt++)
         {
+            int header = await ReadByteAsync(
+                channel, ResponseTimeoutFor(BlockSizeSmall, options), token).ConfigureAwait(false);
+            // A sender that ends the batch without an empty header block is legal.
+            if (header < 0 || header == CAN) return;
+            if (header is not (SOH or STX)) continue;
+
+            int dataSize = header == STX ? BlockSizeLarge : BlockSizeSmall;
+            var packet = await ReadPacketAsync(channel, dataSize, checksum: false, token).ConfigureAwait(false);
+            if (packet is null || !packet.Value.CrcValid || packet.Value.Sequence != 0)
+            {
+                await WriteByteAsync(channel, NAK, token).ConfigureAwait(false);
+                continue;
+            }
+
             await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+            return;
         }
     }
 
@@ -283,7 +429,10 @@ public static class FileTransferEngine
             int value = await ReadByteAsync(channel, 1000, token).ConfigureAwait(false);
             if (value == CRC_REQUEST) return true;
             if (value == NAK) return false;
-            if (value == CAN) throw new TransferException("接收方已取消传输。");
+            if (value == CAN && await IsCancelSequenceAsync(channel, token).ConfigureAwait(false))
+            {
+                throw new TransferException("接收方已取消传输。");
+            }
         }
         throw new TransferException("等待接收方就绪超时，请让设备进入接收模式后重试。");
     }
@@ -297,19 +446,28 @@ public static class FileTransferEngine
             token.ThrowIfCancellationRequested();
             int value = await ReadByteAsync(channel, 1000, token).ConfigureAwait(false);
             if (value == CRC_REQUEST) return;
-            if (value == CAN) throw new TransferException("接收方已取消传输。");
+            if (value == CAN && await IsCancelSequenceAsync(channel, token).ConfigureAwait(false))
+            {
+                throw new TransferException("接收方已取消传输。");
+            }
         }
         throw new TransferException("等待接收方 CRC 握手超时。");
     }
 
     private static async Task<int> SendPacketWithRetryAsync(
-        ITransferChannel channel, byte[] packet, string label, CancellationToken token)
+        ITransferChannel channel,
+        byte[] packet,
+        string label,
+        TransferOptions options,
+        CancellationToken token,
+        bool allowCrcRestart = false)
     {
         for (int attempt = 0; attempt <= MaxRetries; attempt++)
         {
             token.ThrowIfCancellationRequested();
             await channel.WriteAsync(packet, token).ConfigureAwait(false);
-            int response = await WaitForResponseAsync(channel, BlockTimeoutMs, token).ConfigureAwait(false);
+            int response = await WaitForResponseAsync(
+                channel, ResponseTimeoutFor(packet.Length, options), token, allowCrcRestart).ConfigureAwait(false);
             if (response == ACK) return attempt;
             if (response == CAN) throw new TransferException("接收方已取消传输。");
             if (response == -1 || response == NAK || response == CRC_REQUEST) continue;
@@ -318,13 +476,15 @@ public static class FileTransferEngine
         throw new TransferException($"{label} 重试 {MaxRetries} 次后仍失败。");
     }
 
-    private static async Task<int> SendEotAsync(ITransferChannel channel, CancellationToken token)
+    private static async Task<int> SendEotAsync(
+        ITransferChannel channel, TransferOptions options, CancellationToken token)
     {
         for (int attempt = 0; attempt <= MaxRetries; attempt++)
         {
             token.ThrowIfCancellationRequested();
             await channel.WriteAsync(new[] { EOT }, token).ConfigureAwait(false);
-            int response = await WaitForResponseAsync(channel, BlockTimeoutMs, token).ConfigureAwait(false);
+            int response = await WaitForResponseAsync(
+                channel, ResponseTimeoutFor(0, options), token).ConfigureAwait(false);
             if (response == ACK) return attempt;
             if (response == CAN) throw new TransferException("接收方已取消传输。");
             if (response == -1 || response == NAK) continue;
@@ -333,8 +493,22 @@ public static class FileTransferEngine
         throw new TransferException("发送 EOT 后未收到确认。");
     }
 
+    /// <summary>
+    /// A block answer arrives after the bytes are on the wire, so the timeout has
+    /// to cover the transfer time at the configured baud rate as well.
+    /// </summary>
+    private static int ResponseTimeoutFor(int packetBytes, TransferOptions options)
+    {
+        int baud = Math.Max(SerialConfig.MinBaudRate, options.BaudRate);
+        long wireMs = (long)packetBytes * 10 * 1000 / baud;
+        return (int)Math.Min(BlockTimeoutMs + wireMs, MaxResponseTimeoutMs);
+    }
+
     private static async Task<int> WaitForResponseAsync(
-        ITransferChannel channel, int timeoutMs, CancellationToken token)
+        ITransferChannel channel,
+        int timeoutMs,
+        CancellationToken token,
+        bool acceptCrcRestart = false)
     {
         long deadline = Environment.TickCount64 + timeoutMs;
         while (Environment.TickCount64 < deadline)
@@ -342,7 +516,10 @@ public static class FileTransferEngine
             int remaining = (int)Math.Max(1, deadline - Environment.TickCount64);
             int value = await ReadByteAsync(channel, remaining, token).ConfigureAwait(false);
             if (value < 0) return -1;
-            if (value is ACK or NAK or CRC_REQUEST or CAN) return value;
+            if (value is ACK or NAK or CAN) return value;
+            // A repeated 'C' only restarts the very first (header) block; later in
+            // the transfer it is a stale handshake byte and must be ignored.
+            if (value == CRC_REQUEST && acceptCrcRestart) return value;
         }
         return -1;
     }
@@ -388,9 +565,30 @@ public static class FileTransferEngine
     private static Task WriteByteAsync(ITransferChannel channel, byte value, CancellationToken token) =>
         channel.WriteAsync(new[] { value }, token);
 
+    /// <summary>
+    /// Discards input until the line has been quiet for <see cref="SilenceTimeoutMs"/>.
+    /// Used before a NAK so stale bytes cannot be mistaken for the next answer.
+    /// </summary>
+    internal static async Task DrainInputAsync(ITransferChannel channel, CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            int value = await ReadByteAsync(channel, SilenceTimeoutMs, token).ConfigureAwait(false);
+            if (value < 0) return;
+        }
+    }
+
+    /// <summary>XMODEM/YMODEM end the transfer with two consecutive CAN bytes.</summary>
+    private static async Task<bool> IsCancelSequenceAsync(ITransferChannel channel, CancellationToken token)
+    {
+        int second = await ReadByteAsync(channel, CancelFollowupTimeoutMs, token).ConfigureAwait(false);
+        return second == CAN;
+    }
+
     private static byte[] BuildPacket(bool oneK, byte sequence, ReadOnlySpan<byte> data, bool crc)
     {
-        int size = oneK ? 1024 : 128;
+        int size = oneK ? BlockSizeLarge : BlockSizeSmall;
         var packet = new byte[3 + size + (crc ? 2 : 1)];
         packet[0] = oneK ? STX : SOH;
         packet[1] = sequence;
@@ -427,9 +625,9 @@ public static class FileTransferEngine
         return header;
     }
 
-    private static void ParseYmodemHeader(byte[] data, out string fileName, out long size)
+    internal static void ParseYmodemHeader(byte[] data, out string fileName, out long size)
     {
-        fileName = "received.bin";
+        fileName = DefaultFileName;
         size = 0;
         int nameEnd = Array.IndexOf(data, (byte)0);
         if (nameEnd < 0) nameEnd = data.Length;
@@ -440,8 +638,17 @@ public static class FileTransferEngine
         if (sizeEnd < 0) sizeEnd = data.Length;
         if (sizeEnd > pos)
         {
-            var text = Encoding.ASCII.GetString(data, pos, sizeEnd - pos).Trim();
-            long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out size);
+            // lrzsz `sz` and TeraTerm write "size mtime mode ..." in this field;
+            // only the part before the first space is the file size.
+            var text = Encoding.ASCII.GetString(data, pos, sizeEnd - pos);
+            int space = text.IndexOf(' ');
+            if (space >= 0) text = text[..space];
+            text = text.Trim();
+            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) &&
+                parsed > 0)
+            {
+                size = parsed;
+            }
         }
     }
 

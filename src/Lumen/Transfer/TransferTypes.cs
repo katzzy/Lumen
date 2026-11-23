@@ -14,7 +14,15 @@ public enum TransferDirection
     Receive
 }
 
-public sealed record TransferOptions(TransferProtocol Protocol, TransferDirection Direction, string FilePath);
+/// <param name="BaudRate">
+/// Line speed used to size block timeouts; a 1 KB block takes over ten seconds at
+/// 1200 baud, so a fixed timeout would report false failures.
+/// </param>
+public sealed record TransferOptions(
+    TransferProtocol Protocol,
+    TransferDirection Direction,
+    string FilePath,
+    int BaudRate = 9600);
 
 public readonly record struct TransferProgress(
     long Bytes,
