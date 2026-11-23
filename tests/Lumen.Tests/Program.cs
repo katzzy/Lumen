@@ -1434,6 +1434,50 @@ Check("profile clone is null safe",
     clonedMalformed.ExpectRules is not null &&
     clonedMalformed.HighlightRules is not null);
 
+// Clone must be an independent, identical copy of every field.
+{
+    var cloneSource = SessionProfile.CreateDefault("clone source", "clone group");
+    cloneSource.TransportKind = SessionTransportKind.NamedPipe;
+    cloneSource.PipeName = "com_9";
+    cloneSource.Serial.BaudRate = 115200;
+    cloneSource.Encoding = "gbk";
+    cloneSource.Script = "log hi";
+    cloneSource.ScriptAutoRun = true;
+    cloneSource.QuickCommands.Add(new QuickCommand { Name = "a", Command = "show version", Confirm = true });
+    cloneSource.ExpectRules.Add(new ExpectRule { Pattern = "ready", Response = "go", CooldownMs = 250 });
+    cloneSource.HighlightRules.Add(new HighlightRule { Pattern = "ERROR", Color = "#F85149" });
+
+    var cloneCopy = cloneSource.Clone();
+    cloneCopy.QuickCommands[0].Name = "changed";
+    cloneCopy.Serial.BaudRate = 9600;
+    cloneCopy.ExpectRules[0].Response = "stop";
+
+    Check("clone is independent",
+        cloneSource.QuickCommands[0].Name == "a" &&
+        cloneSource.Serial.BaudRate == 115200 &&
+        cloneSource.ExpectRules[0].Response == "go",
+        $"{cloneSource.QuickCommands[0].Name}/{cloneSource.Serial.BaudRate}/{cloneSource.ExpectRules[0].Response}");
+
+    string sourceJson = System.Text.Json.JsonSerializer.Serialize(
+        cloneSource, Lumen.Services.JsonDefaults.Store);
+    string cloneJson = System.Text.Json.JsonSerializer.Serialize(
+        cloneSource.Clone(), Lumen.Services.JsonDefaults.Store);
+    Check("clone serializes identically", sourceJson == cloneJson);
+}
+
+// The static vendor catalog must not be mutable through its exposed commands.
+{
+    var vendor = VendorCatalog.Find("cisco");
+    var first = vendor.QuickCommands.FirstOrDefault();
+    Check("vendor exposes quick commands", first is not null);
+    if (first is not null)
+    {
+        first.Name = "mutated";
+        var again = VendorCatalog.Find("cisco").QuickCommands.First();
+        Check("vendor quick commands are copies", again.Name != "mutated", again.Name);
+    }
+}
+
 Check("script parse",
     AutomationScript.TryParse(
         "sendline enable\nwait 50\nexpect @500 Password: 500\nlog ready", out var scriptSteps, out _)

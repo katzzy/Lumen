@@ -57,17 +57,16 @@ public sealed class SessionProfile
         Group = group
     };
 
+    /// <summary>
+    /// Independent copy of this profile. Built from the explicit field list in
+    /// <see cref="ApplyFrom"/> instead of MemberwiseClone, so a newly added
+    /// reference property cannot be silently shared between the original and the
+    /// clone (and the clone cannot differ from the source through Normalize).
+    /// </summary>
     public SessionProfile Clone()
     {
-        var clone = (SessionProfile)MemberwiseClone();
-        clone.Serial = Serial?.Clone() ?? new SerialConfig();
-        clone.QuickCommands = (QuickCommands ?? new())
-            .Where(q => q is not null).Select(q => q.Clone()).ToList();
-        clone.ExpectRules = (ExpectRules ?? new())
-            .Where(r => r is not null).Select(r => r.Clone()).ToList();
-        clone.HighlightRules = (HighlightRules ?? new())
-            .Where(r => r is not null).Select(r => r.Clone()).ToList();
-        clone.Normalize();
+        var clone = new SessionProfile();
+        clone.ApplyFrom(this);
         return clone;
     }
 
