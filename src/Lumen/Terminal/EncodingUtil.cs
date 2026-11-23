@@ -4,40 +4,68 @@ namespace Lumen.Terminal;
 
 public static class EncodingUtil
 {
+    private static readonly UTF8Encoding Utf8 = new(false);
+
     static EncodingUtil()
     {
-        try
-        {
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        }
-        catch
-        {
-            // ignore
-        }
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
     }
 
-    public static Encoding Resolve(string name)
+    public static Encoding Resolve(string? name) =>
+        TryResolve(name, out var encoding) ? encoding : Utf8;
+
+    /// <summary>
+    /// Resolves a stored encoding name. Returns false for a name this build does
+    /// not know, so the caller can persist the fallback instead of silently
+    /// displaying everything as UTF-8.
+    /// </summary>
+    public static bool TryResolve(string? name, out Encoding encoding)
     {
         var value = (name ?? "").Trim().ToLowerInvariant();
-        return value switch
+        encoding = Utf8;
+        switch (value)
         {
-            "utf-8" or "utf8" => new UTF8Encoding(false),
-            "gbk" or "gb2312" or "gb18030" or "cp936" or "936" => GetCodePage(936),
-            "ascii" or "us-ascii" => Encoding.ASCII,
-            "latin1" or "iso-8859-1" => GetCodePage(28591),
-            _ => new UTF8Encoding(false)
-        };
+            case "":
+            case "utf-8":
+            case "utf8":
+                return true;
+
+            case "gbk":
+            case "gb2312":
+            case "cp936":
+            case "936":
+                return TryGetCodePage(936, out encoding);
+
+            case "gb18030":
+                // 54936, not 936: the four-byte sequences are lost otherwise.
+                return TryGetCodePage(54936, out encoding);
+
+            case "ascii":
+            case "us-ascii":
+                encoding = Encoding.ASCII;
+                return true;
+
+            case "latin1":
+            case "iso-8859-1":
+                return TryGetCodePage(28591, out encoding);
+
+            default:
+                return false;
+        }
     }
 
-    private static Encoding GetCodePage(int codepage)
+    private static bool TryGetCodePage(int codepage, out Encoding encoding)
     {
         try
         {
-            return Encoding.GetEncoding(codepage);
+            encoding = Encoding.GetEncoding(codepage);
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
-            return new UTF8Encoding(false);
+            App.LogError("encoding", ex);
+            encoding = Utf8;
+            return false;
         }
     }
 }

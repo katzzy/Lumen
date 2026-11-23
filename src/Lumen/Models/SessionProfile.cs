@@ -1,6 +1,7 @@
 namespace Lumen.Models;
 
 using System.Text.Json.Serialization;
+using Lumen.Terminal;
 
 public enum SessionTransportKind
 {
@@ -120,7 +121,11 @@ public sealed class SessionProfile
         if (string.IsNullOrWhiteSpace(Group)) Group = "默认分组";
         if (string.IsNullOrWhiteSpace(VendorId)) VendorId = "auto";
         PipeName ??= "";
-        Encoding = string.IsNullOrWhiteSpace(Encoding) ? "utf-8" : Encoding;
+        // An unknown encoding name would otherwise reach Encoding.GetEncoding and throw.
+        var encodingName = (Encoding ?? "").Trim();
+        Encoding = encodingName.Length > 0 && EncodingUtil.TryResolve(encodingName, out _)
+            ? encodingName
+            : "utf-8";
         InitCommands ??= "";
         Script ??= "";
 

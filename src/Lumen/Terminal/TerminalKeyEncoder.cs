@@ -11,65 +11,125 @@ public static class TerminalKeyEncoder
         bool alt = (modifiers & ModifierKeys.Alt) != 0;
         bool shift = (modifiers & ModifierKeys.Shift) != 0;
 
-        if (ctrl && shift && key == Key.D6) return new byte[] { 0x1E };
+        // xterm modifier parameter: 1 + shift + 2*alt + 4*ctrl.
+        int mod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+
         if (ctrl && key == Key.Space) return new byte[] { 0x00 };
 
-        string? sequence = key switch
+        // Cursor keys honour both the application-cursor-keys mode and modifiers
+        // (Ctrl+Left for "previous word" must send ESC[1;5D, not ESC[D).
+        if (key is Key.Up or Key.Down or Key.Right or Key.Left)
         {
-            Key.Enter => buffer.NewLineMode ? "\r\n" : "\r",
-            Key.Tab => shift ? "\x1b[Z" : "\t",
-            Key.Back => "\x7f",
-            Key.Escape => "\x1b",
-            Key.Up => buffer.AppCursorKeys ? "\x1bOA" : "\x1b[A",
-            Key.Down => buffer.AppCursorKeys ? "\x1bOB" : "\x1b[B",
-            Key.Right => buffer.AppCursorKeys ? "\x1bOC" : "\x1b[C",
-            Key.Left => buffer.AppCursorKeys ? "\x1bOD" : "\x1b[D",
-            Key.Home => "\x1b[H",
-            Key.End => "\x1b[F",
-            Key.Insert => "\x1b[2~",
-            Key.Delete => "\x1b[3~",
-            Key.PageUp => "\x1b[5~",
-            Key.PageDown => "\x1b[6~",
-            Key.F1 => "\x1bOP",
-            Key.F2 => "\x1bOQ",
-            Key.F3 => "\x1bOR",
-            Key.F4 => "\x1bOS",
-            Key.F5 => "\x1b[15~",
-            Key.F6 => "\x1b[17~",
-            Key.F7 => "\x1b[18~",
-            Key.F8 => "\x1b[19~",
-            Key.F9 => "\x1b[20~",
-            Key.F10 => "\x1b[21~",
-            Key.F11 => "\x1b[23~",
-            Key.F12 => "\x1b[24~",
+            char final = key switch
+            {
+                Key.Up => 'A',
+                Key.Down => 'B',
+                Key.Right => 'C',
+                _ => 'D'
+            };
+            return Utf8(mod > 1
+                ? $"\x1b[1;{mod}{final}"
+                : buffer.AppCursorKeys ? $"\x1bO{final}" : $"\x1b[{final}");
+        }
+
+        if (key is Key.Home or Key.End)
+        {
+            char final = key == Key.Home ? 'H' : 'F';
+            if (mod > 1) return Utf8($"\x1b[1;{mod}{final}");
+            return Utf8(buffer.AppCursorKeys ? $"\x1bO{final}" : $"\x1b[{final}");
+        }
+
+        int? tilde = key switch
+        {
+            Key.Insert => 2,
+            Key.Delete => 3,
+            Key.PageUp => 5,
+            Key.PageDown => 6,
+            Key.F5 => 15,
+            Key.F6 => 17,
+            Key.F7 => 18,
+            Key.F8 => 19,
+            Key.F9 => 20,
+            Key.F10 => 21,
+            Key.F11 => 23,
+            Key.F12 => 24,
             _ => null
         };
+        if (tilde is int code)
+        {
+            return Utf8(mod > 1 ? $"\x1b[{code};{mod}~" : $"\x1b[{code}~");
+        }
 
-        if (sequence is not null) return Encoding.UTF8.GetBytes(sequence);
+        if (key is Key.F1 or Key.F2 or Key.F3 or Key.F4)
+        {
+            char final = key switch
+            {
+                Key.F1 => 'P',
+                Key.F2 => 'Q',
+                Key.F3 => 'R',
+                _ => 'S'
+            };
+            return Utf8(mod > 1 ? $"\x1b[1;{mod}{final}" : $"\x1bO{final}");
+        }
+
+        switch (key)
+        {
+            case Key.Enter when alt:
+                // Alt+Enter is ESC CR, as xterm sends it.
+                return new byte[] { 0x1B, (byte)'\r' };
+            case Key.Enter:
+                return Utf8(buffer.NewLineMode ? "\r\n" : "\r");
+            case Key.Tab:
+                return Utf8(shift ? "\x1b[Z" : "\t");
+            case Key.Back when alt:
+                // Alt+Backspace deletes the previous word: ESC DEL.
+                return new byte[] { 0x1B, 0x7F };
+            case Key.Back:
+                return new byte[] { 0x7F };
+            case Key.Escape:
+                return new byte[] { 0x1B };
+        }
 
         if (ctrl)
         {
+            // Ctrl+Alt+<letter> keeps the ESC prefix instead of losing the Alt.
+            var prefix = alt ? new byte[] { 0x1B } : Array.Empty<byte>();
             if (key >= Key.A && key <= Key.Z)
             {
-                if (shift && key is not (Key.C or Key.V or Key.A)) { }
-                return new[] { (byte)(key - Key.A + 1) };
+                return Combine(prefix, (byte)(key - Key.A + 1));
             }
-            if (key == Key.OemOpenBrackets) return new byte[] { 0x1B };
-            if (key == Key.OemPipe) return new byte[] { 0x1C };
-            if (key == Key.OemCloseBrackets) return new byte[] { 0x1D };
-            if (key == Key.D6) return new byte[] { 0x1E };
-            if (key == Key.OemMinus) return new byte[] { 0x1F };
-            if (key == Key.OemQuestion) return new byte[] { 0x7F };
-            return null;
+
+            byte? control = key switch
+            {
+                Key.OemOpenBrackets => 0x1B,
+                Key.OemPipe => 0x1C,
+                Key.OemCloseBrackets => 0x1D,
+                Key.D6 => 0x1E,
+                Key.OemMinus => 0x1F,
+                Key.OemQuestion => 0x1F, // xterm maps Ctrl+/ to 0x1F, not DEL
+                _ => null
+            };
+            return control is byte value ? Combine(prefix, value) : null;
         }
 
-        if (alt && !ctrl)
+        if (alt)
         {
             char ch = KeyToChar(key, shift);
             if (ch != '\0') return new[] { (byte)0x1B, (byte)ch };
         }
 
         return null;
+    }
+
+    private static byte[] Utf8(string sequence) => Encoding.UTF8.GetBytes(sequence);
+
+    private static byte[] Combine(byte[] prefix, byte value)
+    {
+        if (prefix.Length == 0) return new[] { value };
+        var result = new byte[prefix.Length + 1];
+        prefix.CopyTo(result, 0);
+        result[^1] = value;
+        return result;
     }
 
     private static char KeyToChar(Key key, bool shift)
