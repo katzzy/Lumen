@@ -58,7 +58,7 @@ public static class SettingsService
         try
         {
             settings.Normalize();
-            Directory.CreateDirectory(Path.GetDirectoryName(path) ?? AppPaths.DataDirectory);
+            Directory.CreateDirectory(Path.GetDirectoryName(path) ?? AppPaths.EnsureDataDirectory());
             var json = JsonSerializer.Serialize(settings, JsonOptions);
             var tmp = path + ".tmp";
             File.WriteAllText(tmp, json, new UTF8Encoding(false));

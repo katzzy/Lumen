@@ -124,7 +124,7 @@ public partial class App : Application
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.DataDirectory);
+            AppPaths.EnsureDataDirectory();
             File.AppendAllText(
                 AppPaths.CrashLogFile,
                 $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{context}] {exception}{Environment.NewLine}{Environment.NewLine}");

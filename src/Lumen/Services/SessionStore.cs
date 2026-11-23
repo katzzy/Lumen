@@ -63,7 +63,7 @@ public sealed class SessionStore
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_sessionsFile) ?? AppPaths.DataDirectory);
+            Directory.CreateDirectory(Path.GetDirectoryName(_sessionsFile) ?? AppPaths.EnsureDataDirectory());
             var json = JsonSerializer.Serialize(Sessions, JsonOptions);
             var tmp = _sessionsFile + ".tmp";
             File.WriteAllText(tmp, json, new UTF8Encoding(false));
