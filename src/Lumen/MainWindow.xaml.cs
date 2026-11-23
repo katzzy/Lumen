@@ -41,6 +41,7 @@ public partial class MainWindow : Window
     private IReadOnlyList<SerialPortInfo> _ports = Array.Empty<SerialPortInfo>();
     private TabEntry? _active;
     private IntPtr _hwnd;
+    private HwndSource? _hwndSource;
     private bool _suppressToggle;
     private bool _suppressBaud;
     private bool _broadcast;
@@ -107,10 +108,8 @@ public partial class MainWindow : Window
     {
         _hwnd = new WindowInteropHelper(this).Handle;
         ApplyDwmEffects();
-        if (HwndSource.FromHwnd(_hwnd) is { } source)
-        {
-            source.AddHook(WndProc);
-        }
+        _hwndSource = HwndSource.FromHwnd(_hwnd);
+        _hwndSource?.AddHook(WndProc);
     }
 
     private void ApplyDwmEffects()
@@ -307,19 +306,10 @@ public partial class MainWindow : Window
 
     private void SetStatus(string message, bool error = false)
     {
+        // The dot belongs to the connection state (see UpdateStatusBar); a message
+        // that recoloured it was overwritten 500 ms later anyway.
         StatusText.Text = message;
-        if (error)
-        {
-            StatusDot.Background = Res("Brush.Red");
-        }
-        else if (message == "就绪")
-        {
-            StatusDot.Background = Res("Brush.TextMuted");
-        }
-        else
-        {
-            StatusDot.Background = Res("Brush.Green");
-        }
+        StatusText.Foreground = error ? Res("Brush.Red") : Res("Brush.TextSecondary");
     }
 
     private Brush Res(string key) => (Brush)FindResource(key);
@@ -367,6 +357,9 @@ public partial class MainWindow : Window
     {
         SettingsService.Save(_settings);
         _pollTimer.Stop();
+        _deviceRefreshTimer.Stop();
+        _hwndSource?.RemoveHook(WndProc);
+        _hwndSource = null;
         CloseAllTabs();
     }
 

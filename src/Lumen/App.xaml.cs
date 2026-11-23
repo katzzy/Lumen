@@ -47,6 +47,13 @@ public partial class App : Application
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
             WriteCrashLog(args.ExceptionObject as Exception);
+        // Fire-and-forget tasks must report their failures here instead of being
+        // collected silently.
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            WriteCrashLog(args.Exception);
+            args.SetObserved();
+        };
 
         Settings = SettingsService.Load();
         Store = new SessionStore();
@@ -145,16 +152,36 @@ public partial class App : Application
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    private DateTime _lastErrorDialogAt;
+    private int _suppressedErrorDialogs;
+
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         WriteCrashLog(e.Exception);
+        e.Handled = true;
+
+        // A faulting render frame would otherwise open a modal dialog every frame.
+        var now = DateTime.UtcNow;
+        if ((now - _lastErrorDialogAt) < ErrorDialogInterval)
+        {
+            _suppressedErrorDialogs++;
+            return;
+        }
+
+        _lastErrorDialogAt = now;
+        string suppressed = _suppressedErrorDialogs > 0
+            ? $"\n\n另外 {_suppressedErrorDialogs} 个同类错误已写入日志。"
+            : "";
+        _suppressedErrorDialogs = 0;
+
         MessageBox.Show(
-            "Lumen 遇到未处理的错误：\n\n" + e.Exception.Message + "\n\n详细信息已写入日志。",
+            "Lumen 遇到未处理的错误：\n\n" + e.Exception.Message + suppressed + "\n\n详细信息已写入日志。",
             "Lumen Terminal",
             MessageBoxButton.OK,
             MessageBoxImage.Error);
-        e.Handled = true;
     }
+
+    private static readonly TimeSpan ErrorDialogInterval = TimeSpan.FromSeconds(5);
 
     private static void WriteCrashLog(Exception? exception)
     {
