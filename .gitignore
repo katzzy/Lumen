@@ -8,10 +8,14 @@ dist/
 *.user
 *.suo
 
-# Local runtime data
-data/
-logs/
+# Local runtime data (portable mode writes these next to the exe)
+/data/
+/logs/
 *.log
 
-# Archives
-*.zip
+# Archives produced by build.ps1; a *pattern* would also hide test fixtures
+/dist/*.zip
+
+# Editors
+.idea/
+.vscode/

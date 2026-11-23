@@ -53,6 +53,10 @@ public sealed class SessionStore
         }
     }
 
+    /// <summary>
+    /// Persists the list atomically. A failure is logged and leaves the previous
+    /// file — and the in-memory list — intact rather than throwing at the caller.
+    /// </summary>
     public void Save()
     {
         try
@@ -89,12 +93,23 @@ public sealed class SessionStore
         Save();
     }
 
+    /// <summary>
+    /// Writes the whole session list to <paramref name="path"/>. IO and JSON errors
+    /// propagate to the caller (the import/export commands report them), unlike
+    /// <see cref="Save"/>, which logs and keeps the app running.
+    /// </summary>
     public void Export(string path)
     {
         var json = JsonSerializer.Serialize(Sessions, JsonOptions);
-        File.WriteAllText(path, json, new UTF8Encoding(false));
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, json, new UTF8Encoding(false));
+        File.Move(tmp, path, true);
     }
 
+    /// <summary>
+    /// Reads sessions from <paramref name="path"/> and appends them. Throws on IO
+    /// or JSON errors so the user is told why nothing was imported.
+    /// </summary>
     public List<SessionProfile> Import(string path)
     {
         var json = File.ReadAllText(path, Encoding.UTF8);
