@@ -38,6 +38,22 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>Keyboard equivalent of the double-click: Enter connects, F2 edits.</summary>
+    private void SessionList_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (SessionList.SelectedItem is not SessionProfile profile) return;
+        if (e.Key == Key.Enter)
+        {
+            _ = StartSessionAsync(profile, CreateTransport(profile));
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F2)
+        {
+            ShowSessionEditor(profile, false);
+            e.Handled = true;
+        }
+    }
+
     private void SessionList_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
         var item = FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject);

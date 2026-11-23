@@ -232,7 +232,7 @@
                                                 Click="RefreshPorts_Click" />
                                     </StackPanel>
                                 </Grid>
-                                <ComboBox x:Name="PortCombo"
+                                <ComboBox x:Name="PortCombo" AutomationProperties.Name="串口设备"
                                           Height="32"
                                           Margin="0,8,0,0"
                                           ToolTip="选择串口"
@@ -249,7 +249,7 @@
                                         <ColumnDefinition Width="8" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="BaudText"
+                                    <TextBox x:Name="BaudText" AutomationProperties.Name="波特率"
                                              Height="32"
                                              Text="9600"
                                              ToolTip="波特率"
@@ -266,7 +266,7 @@
 
                         <!-- Search -->
                         <Grid Grid.Row="2" Margin="12,0,12,8">
-                            <TextBox x:Name="SessionSearch"
+                            <TextBox x:Name="SessionSearch" AutomationProperties.Name="搜索会话"
                                      Height="32"
                                      TextChanged="SessionSearch_TextChanged"
                                      VerticalContentAlignment="Top" />
@@ -283,7 +283,9 @@
                                  Grid.Row="3"
                                  Style="{StaticResource SessionListStyle}"
                                  Margin="0,2,0,8"
+                                 AutomationProperties.Name="会话列表"
                                  MouseDoubleClick="SessionList_MouseDoubleClick"
+                                 KeyDown="SessionList_KeyDown"
                                  PreviewMouseRightButtonDown="SessionList_PreviewMouseRightButtonDown">
                             <ListBox.GroupStyle>
                                 <GroupStyle>
@@ -434,7 +436,7 @@
                                         Style="{StaticResource BtnTool}"
                                         ToolTip="关闭当前标签并重新连接串口"
                                         Click="Reconnect_Click" />
-                                <ComboBox x:Name="BaudCombo"
+                                <ComboBox x:Name="BaudCombo" AutomationProperties.Name="当前波特率"
                                           Width="92"
                                           Height="26"
                                           Margin="2,0,0,0"
@@ -638,7 +640,7 @@
                                 <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.35" Color="Black" />
                             </Border.Effect>
                             <StackPanel Orientation="Horizontal">
-                                <TextBox x:Name="FindBox"
+                                <TextBox x:Name="FindBox" AutomationProperties.Name="查找内容"
                                          Width="210"
                                          Height="30"
                                          Padding="0"
@@ -702,7 +704,7 @@
                                            Foreground="{StaticResource Brush.Accent}"
                                            VerticalAlignment="Center"
                                            Margin="0,0,8,0" />
-                                <TextBox x:Name="CommandInput"
+                                <TextBox x:Name="CommandInput" AutomationProperties.Name="命令输入"
                                          Grid.Column="1"
                                          Height="28"
                                          Padding="8,4"
