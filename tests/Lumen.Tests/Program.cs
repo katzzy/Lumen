@@ -431,6 +431,46 @@ Check("hex buffer trimmed offset", copied == 16 && firstLine[0] == payload[(int)
     $"copied={copied} first={firstLine[0]} base={hexBuffer.BaseOffset}");
 Check("hex buffer line offsets", hexBuffer.LineOffset(1) - hexBuffer.LineOffset(0) == HexBuffer.BytesPerLine);
 
+// The hex buffer is a ring: many small appends and one oversized chunk must both
+// keep exactly the newest capacity bytes, in order.
+{
+    var ring = new HexBuffer(1024);
+    var stream = new byte[5000];
+    for (int i = 0; i < stream.Length; i++) stream[i] = (byte)(i % 251);
+    for (int offset = 0; offset < stream.Length; offset += 7)
+    {
+        int count = Math.Min(7, stream.Length - offset);
+        ring.Append(stream.AsSpan(offset, count));
+    }
+    byte[] stored = ring.ToArray();
+    Check("hex ring keeps newest bytes",
+        ring.TotalBytes == stream.Length &&
+        ring.BaseOffset + ring.Count == ring.TotalBytes &&
+        ring.Count <= 1024 &&
+        stored.SequenceEqual(stream[^stored.Length..]),
+        $"total={ring.TotalBytes} base={ring.BaseOffset} count={ring.Count}");
+
+    var oversized = new byte[5000];
+    for (int i = 0; i < oversized.Length; i++) oversized[i] = (byte)(i % 241);
+    var chunkRing = new HexBuffer(1024);
+    chunkRing.Append(oversized);
+    byte[] chunkStored = chunkRing.ToArray();
+    Check("hex ring keeps the tail of a huge chunk",
+        chunkStored.Length == 1024 &&
+        chunkStored.SequenceEqual(oversized[^1024..]) &&
+        chunkRing.BaseOffset == oversized.Length - 1024,
+        $"count={chunkStored.Length} base={chunkRing.BaseOffset}");
+
+    var lineBytes = new byte[HexBuffer.BytesPerLine];
+    int copiedLine = ring.CopyLine(1, lineBytes);
+    Check("hex ring line copy matches the stream",
+        copiedLine == HexBuffer.BytesPerLine &&
+        lineBytes[0] == stream[(int)(ring.BaseOffset + HexBuffer.BytesPerLine)],
+        $"copied={copiedLine} first={lineBytes[0]} base={ring.BaseOffset}");
+    Check("hex ring ignores lines past the end",
+        ring.CopyLine(ring.LineCount + 2, lineBytes) == 0);
+}
+
 // Raw log preserves escapes and control characters
 string rawLogPath = Path.Combine(Environment.CurrentDirectory, $"lumen-raw-{Guid.NewGuid():N}.log");
 try
