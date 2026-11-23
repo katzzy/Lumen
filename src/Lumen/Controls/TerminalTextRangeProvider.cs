@@ -107,15 +107,22 @@ public sealed class TerminalTextRangeProvider : ITextRangeProvider
             return 1;
         }
 
-        int delta = unit switch
-        {
-            TextUnit.Character => count,
-            TextUnit.Line => count * Math.Max(1, AverageLineLength(text)),
-            _ => count
-        };
         int oldStart = _start;
-        _start += delta;
-        _end += delta;
+        if (unit == TextUnit.Line)
+        {
+            // Move by real line boundaries, not by an "average line length":
+            // wrapping and long lines made the old arithmetic land mid-line.
+            int start = MoveByLines(text, _start, count);
+            int end = MoveByLines(text, _end, count);
+            _start = start;
+            _end = Math.Max(start, end);
+        }
+        else
+        {
+            int delta = count;
+            _start += delta;
+            _end += delta;
+        }
         Clamp();
         return _start == oldStart ? 0 : Math.Sign(_start - oldStart);
     }
@@ -180,7 +187,9 @@ public sealed class TerminalTextRangeProvider : ITextRangeProvider
 
     public void ScrollIntoView(bool alignToTop)
     {
-        _peer.SelectRange(_start, _end);
+        // Scrolling a range into view used to replace the user's selection; the
+        // terminal scrolls on its own when output arrives, so there is nothing to
+        // do here that would not surprise the user.
     }
 
     public IRawElementProviderSimple[] GetChildren() => Array.Empty<IRawElementProviderSimple>();
@@ -214,10 +223,5 @@ public sealed class TerminalTextRangeProvider : ITextRangeProvider
         return index;
     }
 
-    private static int AverageLineLength(string text)
-    {
-        int lines = 1;
-        foreach (char c in text) if (c == '\n') lines++;
-        return Math.Max(1, text.Length / lines);
-    }
+
 }

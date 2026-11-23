@@ -358,6 +358,27 @@ public sealed partial class TerminalView : FrameworkElement
         }
         _lastScrollbackCount = count;
         RequestRender();
+        NotifyAutomationTextChanged();
+    }
+
+    private long _lastAutomationNotifyAt;
+    private const int AutomationNotifyIntervalMs = 250;
+
+    /// <summary>
+    /// Screen readers follow new output through a text-changed event. At high baud
+    /// the session updates far faster than a client can consume, so notifications
+    /// are throttled (each one reports the current snapshot).
+    /// </summary>
+    private void NotifyAutomationTextChanged()
+    {
+        if (!AutomationPeer.ListenerExists(AutomationEvents.TextPatternOnTextChanged)) return;
+        long now = Environment.TickCount64;
+        if (now - _lastAutomationNotifyAt < AutomationNotifyIntervalMs) return;
+        _lastAutomationNotifyAt = now;
+
+        var peer = UIElementAutomationPeer.FromElement(this) ??
+                   UIElementAutomationPeer.CreatePeerForElement(this);
+        (peer as TerminalAutomationPeer)?.NotifyTextChanged();
     }
 
     private void OnSessionStateChanged() => RequestRender();

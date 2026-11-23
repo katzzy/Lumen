@@ -55,6 +55,16 @@ public sealed class TerminalAutomationPeer : FrameworkElementAutomationPeer, ITe
 
     internal void ClearSelection() => _terminal.ClearSelection();
 
+    /// <summary>
+    /// Tells assistive technology that new output arrived. The text snapshot cache
+    /// is dropped so the next read sees the new lines.
+    /// </summary>
+    internal void NotifyTextChanged()
+    {
+        _textCache = null;
+        RaiseAutomationEvent(AutomationEvents.TextPatternOnTextChanged);
+    }
+
     internal IRawElementProviderSimple GetElementProvider() => new TerminalElementProvider(this);
 
     private sealed class TerminalElementProvider : IRawElementProviderSimple
