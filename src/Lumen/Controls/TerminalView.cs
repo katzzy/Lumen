@@ -17,7 +17,7 @@ public sealed partial class TerminalView : FrameworkElement
     private const double PadY = 8;
 
     private readonly LruCache<uint, SolidColorBrush> _brushes = new(2048);
-    private readonly LruCache<uint, Pen> _pens = new(512);
+    private readonly LruCache<(uint Argb, double Thickness), Pen> _pens = new(512);
     private readonly LruCache<(string Text, uint Color, CellFlags Flags), FormattedText> _formattedCache = new(4096);
     private readonly DispatcherTimer _cursorTimer;
     private readonly DispatcherTimer _fullReflowTimer;
@@ -254,6 +254,13 @@ public sealed partial class TerminalView : FrameworkElement
     public event Action? CopyPerformed;
     public event Action? Cleared;
 
+    /// <summary>
+    /// Installed font names are expensive to enumerate (Fonts.SystemFontFamilies
+    /// builds a fresh list per call); resolve once per font family name.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, FontFamily>
+        MonoFamilyCache = new(StringComparer.OrdinalIgnoreCase);
+
     private Typeface CreateTypeface(FontStyle style, FontWeight weight)
     {
         return new Typeface(ResolveMonoFamily(), style, weight, FontStretches.Normal);
@@ -261,13 +268,17 @@ public sealed partial class TerminalView : FrameworkElement
 
     private FontFamily ResolveMonoFamily()
     {
-        var installed = new HashSet<string>(
-            Fonts.SystemFontFamilies.Select(f => f.Source),
-            StringComparer.OrdinalIgnoreCase);
-        if (installed.Contains(_fontFamily)) return new FontFamily(_fontFamily);
-        if (installed.Contains("Consolas")) return new FontFamily("Consolas");
-        if (installed.Contains("Courier New")) return new FontFamily("Courier New");
-        return new FontFamily("Consolas");
+        var requested = string.IsNullOrWhiteSpace(_fontFamily) ? "Consolas" : _fontFamily;
+        return MonoFamilyCache.GetOrAdd(requested, name =>
+        {
+            var installed = new HashSet<string>(
+                Fonts.SystemFontFamilies.Select(f => f.Source),
+                StringComparer.OrdinalIgnoreCase);
+            if (installed.Contains(name)) return new FontFamily(name);
+            if (installed.Contains("Consolas")) return new FontFamily("Consolas");
+            if (installed.Contains("Courier New")) return new FontFamily("Courier New");
+            return new FontFamily("Consolas");
+        });
     }
 
     private void RecalculateFont()

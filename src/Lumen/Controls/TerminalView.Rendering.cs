@@ -44,7 +44,8 @@ public sealed partial class TerminalView
 
     private Pen LinePen(uint argb, double thickness = 1)
     {
-        uint key = argb ^ (uint)(thickness * 10);
+        // A tuple key cannot collide the way `argb ^ (uint)(thickness * 10)` could.
+        var key = (Argb: argb, Thickness: thickness);
         if (_pens.TryGet(key, out var pen)) return pen;
         pen = new Pen(Brush(argb), thickness);
         pen.Freeze();

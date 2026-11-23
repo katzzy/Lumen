@@ -48,6 +48,14 @@ public sealed class HexView : FrameworkElement
 
         ContextMenu = BuildContextMenu();
         ContextMenuOpening += (_, _) => UpdateContextMenu();
+        // A collapsed hex view (every background tab) must not queue renders for
+        // each session update; catch up when it becomes visible again.
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible || !_renderPending) return;
+            _renderPending = false;
+            RequestRender();
+        };
         RecalculateMetrics();
     }
 
@@ -123,12 +131,22 @@ public sealed class HexView : FrameworkElement
             _scrollOffset += count - _lastLineCount;
         }
         _lastLineCount = count;
+
+        // Every tab keeps a HexView; a collapsed one must not queue a render for
+        // each session update.
+        if (!IsVisible)
+        {
+            _renderPending = true;
+            return;
+        }
         RequestRender();
     }
 
+    private bool _renderPending;
+
     private void RequestRender()
     {
-        if (_renderQueued) return;
+        if (_renderQueued || !IsVisible) return;
         _renderQueued = true;
         Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
         {
