@@ -9,25 +9,46 @@ namespace Lumen.Transfer;
 /// </summary>
 public sealed class TransportTransferChannel : ITransferChannel, IDisposable
 {
+    private const int MaxQueuedBytes = 1024 * 1024;
+
     private readonly ITerminalTransport _transport;
     private readonly object _gate = new();
     private readonly Queue<byte> _queue = new();
-    private readonly SemaphoreSlim _available = new(0);
     private volatile bool _aborted;
+
+    /// <summary>
+    /// Completed when bytes arrive (or the channel is aborted). One waiter at a
+    /// time is enough: the engine reads this channel from a single loop, so the
+    /// old per-byte semaphore counted signals nobody consumed.
+    /// </summary>
+    private TaskCompletionSource<bool> _dataReady = NewSignal();
 
     public TransportTransferChannel(ITerminalTransport transport)
     {
         _transport = transport;
     }
 
+    private static TaskCompletionSource<bool> NewSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public void Push(ReadOnlySpan<byte> data)
     {
         if (_aborted || data.IsEmpty) return;
+
+        TaskCompletionSource<bool>? wake = null;
         lock (_gate)
         {
+            // A receiver that stops consuming must not grow the queue without bound.
+            if (_queue.Count >= MaxQueuedBytes) return;
             foreach (byte value in data) _queue.Enqueue(value);
+            if (_queue.Count > 0)
+            {
+                wake = _dataReady;
+                _dataReady = NewSignal();
+            }
         }
-        _available.Release(data.Length);
+
+        wake?.TrySetResult(true);
     }
 
     public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken token)
@@ -50,17 +71,29 @@ public sealed class TransportTransferChannel : ITransferChannel, IDisposable
 
     public async Task<int> ReadByteAsync(int timeoutMs, CancellationToken token)
     {
-        if (_aborted) return -1;
-        if (!await _available.WaitAsync(Math.Max(1, timeoutMs), token).ConfigureAwait(false))
+        long deadline = Environment.TickCount64 + Math.Max(1, timeoutMs);
+        while (true)
         {
-            return -1;
-        }
+            TaskCompletionSource<bool> pending;
+            lock (_gate)
+            {
+                if (_aborted) return -1;
+                if (_queue.Count > 0) return _queue.Dequeue();
+                pending = _dataReady;
+            }
 
-        lock (_gate)
-        {
-            if (_queue.Count > 0) return _queue.Dequeue();
+            int remaining = (int)(deadline - Environment.TickCount64);
+            if (remaining <= 0) return -1;
+
+            var delay = Task.Delay(remaining, token);
+            var completed = await Task.WhenAny(pending.Task, delay).ConfigureAwait(false);
+            if (completed == delay)
+            {
+                // Propagates cancellation; a plain timeout ends the read.
+                token.ThrowIfCancellationRequested();
+                return -1;
+            }
         }
-        return -1;
     }
 
     public byte[] TakeRemaining()
@@ -76,19 +109,16 @@ public sealed class TransportTransferChannel : ITransferChannel, IDisposable
 
     public void Abort()
     {
-        _aborted = true;
+        TaskCompletionSource<bool>? wake;
         lock (_gate)
         {
+            if (_aborted) return;
+            _aborted = true;
             _queue.Clear();
+            wake = _dataReady;
+            _dataReady = NewSignal();
         }
-        try
-        {
-            _available.Release();
-        }
-        catch
-        {
-            // best effort wake-up
-        }
+        wake?.TrySetResult(true);
     }
 
     public void Dispose()

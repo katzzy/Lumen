@@ -1065,6 +1065,36 @@ Check("hex colour helper agrees",
 
 
 
+// The transfer channel wakes a reader on arrival instead of counting one
+// semaphore signal per byte.
+{
+    using var channel = new TransportTransferChannel(new RecordingTransport());
+    channel.Push(new byte[] { 0x01, 0x02, 0x03, 0x04 });
+    int b1 = channel.ReadByteAsync(1000, CancellationToken.None).GetAwaiter().GetResult();
+    int b2 = channel.ReadByteAsync(1000, CancellationToken.None).GetAwaiter().GetResult();
+    byte[] remaining = channel.TakeRemaining();
+    int timedOut = channel.ReadByteAsync(50, CancellationToken.None).GetAwaiter().GetResult();
+    Check("transfer channel reads in order",
+        b1 == 1 && b2 == 2 && remaining.SequenceEqual(new byte[] { 3, 4 }) && timedOut == -1,
+        $"{b1},{b2},remaining={string.Join(',', remaining)},timeout={timedOut}");
+
+    channel.Push(new byte[] { 9 });
+    channel.Abort();
+    Check("aborted channel reports end of data",
+        channel.ReadByteAsync(1000, CancellationToken.None).GetAwaiter().GetResult() == -1);
+
+    bool abortedWriteRejected = false;
+    try
+    {
+        channel.WriteAsync(new byte[] { 1 }, CancellationToken.None).GetAwaiter().GetResult();
+    }
+    catch (IOException)
+    {
+        abortedWriteRejected = true;
+    }
+    Check("aborted channel rejects writes", abortedWriteRejected);
+}
+
 // The scrollback grows with the window width, so its line budget is capped by
 // memory, and reflow jobs are validated with a change counter instead of hashing.
 {
