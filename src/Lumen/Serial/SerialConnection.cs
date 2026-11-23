@@ -97,7 +97,7 @@ public sealed class SerialConnection : ITerminalTransport
 
     public void Write(ReadOnlySpan<byte> data)
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(SerialConnection));
+        ObjectDisposedException.ThrowIf(_disposed, this);
         var port = CurrentPort();
         // Reporting the disconnect instead of dropping the bytes keeps callers
         // (file transfer, paste) from believing the data reached the device.
@@ -392,7 +392,7 @@ public sealed class SerialConnection : ITerminalTransport
 
     private void ThrowIfDisposed()
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(SerialConnection));
+        ObjectDisposedException.ThrowIf(_disposed, this);
     }
 
     public void Dispose()

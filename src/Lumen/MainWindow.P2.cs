@@ -157,7 +157,7 @@ public partial class MainWindow
         ShowOverlay(view);
     }
 
-    private void ApplyAutomationToTab(TabEntry tab, SessionProfile source)
+    private static void ApplyAutomationToTab(TabEntry tab, SessionProfile source)
     {
         tab.Profile.Script = source.Script;
         tab.Profile.ScriptAutoRun = source.ScriptAutoRun;

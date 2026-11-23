@@ -17,6 +17,10 @@ public sealed record ScriptStep(
 
 public static class AutomationScript
 {
+    /// <summary>Separators between a script command and its argument.</summary>
+    private static readonly System.Buffers.SearchValues<char> ArgumentSeparators =
+        System.Buffers.SearchValues.Create(" \t");
+
     public const string HelpText =
         "脚本命令：\n" +
         "  send <转义文本>       发送原始字节，支持 \\x1B、\\r\\n、^C\n" +
@@ -39,7 +43,7 @@ public static class AutomationScript
             var line = lines[i].Trim();
             if (line.Length == 0 || line.StartsWith('#')) continue;
 
-            int space = line.IndexOfAny(new[] { ' ', '\t' });
+            int space = line.IndexOfAny(ArgumentSeparators);
             var command = (space < 0 ? line : line[..space]).ToLowerInvariant();
             var argument = space < 0 ? "" : line[(space + 1)..].Trim();
 
@@ -99,7 +103,7 @@ public static class AutomationScript
         // pattern plus a trailing timeout.
         if (argument.Length > 2 && argument[0] == '@')
         {
-            int firstSpace = argument.IndexOfAny(new[] { ' ', '\t' });
+            int firstSpace = argument.IndexOfAny(ArgumentSeparators);
             if (firstSpace > 1 && int.TryParse(argument[1..firstSpace], out int explicitMs))
             {
                 if (explicitMs < 100 || explicitMs > 600000)
@@ -115,7 +119,7 @@ public static class AutomationScript
 
         if (!explicitTimeout)
         {
-            int space = argument.LastIndexOfAny(new[] { ' ', '\t' });
+            int space = argument.LastIndexOfAny(ArgumentSeparators);
             if (space > 0 && int.TryParse(argument[(space + 1)..], out int parsed))
             {
                 if (parsed < 100 || parsed > 600000)

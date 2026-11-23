@@ -108,6 +108,7 @@ public sealed class NamedPipeTransport : ITerminalTransport
                     throw new ObjectDisposedException(nameof(NamedPipeTransport));
                 }
 
+
                 _stream = stream;
                 _readCts = cts;
                 _disconnectRaised = false;
@@ -182,7 +183,7 @@ public sealed class NamedPipeTransport : ITerminalTransport
 
     public void Write(ReadOnlySpan<byte> data)
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(NamedPipeTransport));
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (data.Length == 0) return;
 
         var stream = _stream;
@@ -257,7 +258,7 @@ public sealed class NamedPipeTransport : ITerminalTransport
 
     private void ThrowIfDisposed()
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(NamedPipeTransport));
+        ObjectDisposedException.ThrowIf(_disposed, this);
     }
 
     public void Dispose()

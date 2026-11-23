@@ -27,7 +27,7 @@ public sealed class DemoTransport : ITerminalTransport
 
     public async Task OpenAsync()
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(DemoTransport));
+        ObjectDisposedException.ThrowIf(_disposed, this);
 
         IsOpen = true;
         await Task.Delay(120).ConfigureAwait(false);

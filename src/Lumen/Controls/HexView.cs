@@ -390,7 +390,7 @@ public sealed class HexView : FrameworkElement
         return sb.ToString();
     }
 
-    private static Brush Frozen(uint argb)
+    private static SolidColorBrush Frozen(uint argb)
     {
         var brush = new SolidColorBrush(Color.FromArgb(
             (byte)(argb >> 24),

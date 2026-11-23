@@ -100,7 +100,7 @@ public partial class SendBytesView : UserControl
             byte b = bytes[i];
             sb.Append(b is >= 0x20 and <= 0x7E ? (char)b : '.');
         }
-        if (bytes.Length > limit) sb.Append("…");
+        if (bytes.Length > limit) sb.Append('\u2026');
         return sb.ToString();
     }
 

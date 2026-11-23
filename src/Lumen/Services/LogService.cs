@@ -189,7 +189,7 @@ public sealed class LogService : IDisposable
         Enqueue(session, new LogEntry(EntryKind.Flush));
     }
 
-    private void Enqueue(LogSession session, LogEntry entry)
+    private static void Enqueue(LogSession session, LogEntry entry)
     {
         if (session.Failed) return;
         if (session.Queue.Writer.TryWrite(entry))
