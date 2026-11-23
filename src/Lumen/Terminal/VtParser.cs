@@ -117,6 +117,10 @@ public sealed partial class VtParser
                     break;
             }
         }
+
+        // One cheap counter per parse replaces hashing every cell to detect that
+        // the screen changed while a background reflow was running.
+        _b.MarkMutated();
     }
 
     private void GroundChar(char ch)

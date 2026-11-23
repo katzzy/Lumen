@@ -44,6 +44,7 @@ public sealed partial class ScreenBuffer
         _savedAlt.Col = Math.Clamp(_savedAlt.Col, 0, columns - 1);
 
         RebuildTabStops(oldColumns, columns);
+        MarkMutated();
     }
 
     private bool ResizeWithReflow(int newColumns, int newRows, int cursorRow, int cursorCol, int scrollbackBudget)
@@ -155,7 +156,7 @@ public sealed partial class ScreenBuffer
             CursorCol,
             Columns,
             Rows,
-            ComputeSignature());
+            Version);
     }
 
     public bool IsReflowJobValid(ReflowJob job)
@@ -167,7 +168,7 @@ public sealed partial class ScreenBuffer
     }
 
     private bool IsReflowJobValidCore(ReflowJob job) =>
-        !_altActive && job.Columns == Columns && job.Rows == Rows && job.Signature == ComputeSignature();
+        !_altActive && job.Columns == Columns && job.Rows == Rows && job.Signature == Version;
 
     public void ApplyReflow(ReflowJob job, ReflowResult result)
     {
@@ -196,28 +197,7 @@ public sealed partial class ScreenBuffer
         CursorRow = Math.Clamp(result.CursorLine - start, 0, Rows - 1);
         CursorCol = Math.Clamp(result.CursorColumn, 0, Columns - 1);
         NeedsFullReflow = false;
-    }
-
-    private long ComputeSignature()
-    {
-        var hash = new HashCode();
-        hash.Add(Columns);
-        hash.Add(Rows);
-        hash.Add(_scrollback.Count);
-        hash.Add(CursorRow);
-        hash.Add(CursorCol);
-        hash.Add(TotalPrinted);
-        foreach (var line in _main)
-        {
-            foreach (var cell in line.Cells)
-            {
-                hash.Add(cell.Rune);
-                hash.Add(cell.Fg);
-                hash.Add(cell.Bg);
-                hash.Add((ushort)cell.Flags);
-            }
-        }
-        return hash.ToHashCode();
+        MarkMutated();
     }
 
     public sealed record ReflowJob(

@@ -1065,6 +1065,35 @@ Check("hex colour helper agrees",
 
 
 
+// The scrollback grows with the window width, so its line budget is capped by
+// memory, and reflow jobs are validated with a change counter instead of hashing.
+{
+    var budgetBuffer = new ScreenBuffer(400, 5) { ScrollbackLimit = 100000 };
+    int cap = budgetBuffer.ScrollbackLimit;
+    int expected = ScreenBuffer.MaxScrollbackLinesFor(400);
+    Check("scrollback respects the memory budget",
+        cap == expected && cap < 100000, $"cap={cap} expected={expected}");
+
+    var narrowBuffer = new ScreenBuffer(80, 5) { ScrollbackLimit = 100000 };
+    Check("scrollback allows more lines when narrow",
+        narrowBuffer.ScrollbackLimit > cap, $"{narrowBuffer.ScrollbackLimit} vs {cap}");
+
+    var versionBuffer = new ScreenBuffer(40, 5);
+    var versionParser = new VtParser(versionBuffer);
+    long before = versionBuffer.Version;
+    versionParser.Parse("hello");
+    Check("parse bumps the buffer version", versionBuffer.Version > before,
+        $"{before} -> {versionBuffer.Version}");
+
+    versionBuffer.Resize(20, 5);
+    var reflowJob = new ScreenBuffer.ReflowJob(
+        new List<TerminalLine>(), 0, 0, versionBuffer.Columns, versionBuffer.Rows,
+        versionBuffer.Version);
+    Check("an unchanged buffer accepts the reflow job", versionBuffer.IsReflowJobValid(reflowJob));
+    versionParser.Parse("more");
+    Check("a changed buffer invalidates the reflow job", !versionBuffer.IsReflowJobValid(reflowJob));
+}
+
 // Session input lock blocks every transmit path.
 var recording = new RecordingTransport();
 var lockProfile = SessionProfile.CreateDefault("lock test");

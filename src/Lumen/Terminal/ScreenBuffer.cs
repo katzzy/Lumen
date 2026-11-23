@@ -55,8 +55,33 @@ public sealed partial class ScreenBuffer
         get { lock (SyncRoot) return _scrollback.Capacity; }
         // The feed thread mutates the ring buffer under SyncRoot, so trimming from
         // the UI thread must take the same lock.
-        set { lock (SyncRoot) _scrollback.TrimTo(Math.Max(0, value)); }
+        set { lock (SyncRoot) _scrollback.TrimTo(Math.Clamp(value, 0, MaxScrollbackLinesFor(Columns))); }
     }
+
+    /// <summary>Bytes one stored cell costs (rune, fg, bg, flags + padding, combining ref).</summary>
+    private const int CellBytes = 24;
+
+    /// <summary>
+    /// Upper bound for the scrollback memory the terminal may hold. A 300-column
+    /// 100k-line history is roughly 720 MB of Cell arrays, so the configured line
+    /// count is capped by what fits this budget at the current width.
+    /// </summary>
+    private const long ScrollbackBudgetBytes = 128L * 1024 * 1024;
+
+    internal static int MaxScrollbackLinesFor(int columns)
+    {
+        long perLine = (long)Math.Max(1, columns) * CellBytes;
+        long byBudget = ScrollbackBudgetBytes / perLine;
+        return (int)Math.Clamp(byBudget, 1000, Models.AppSettings.MaxScrollbackLines);
+    }
+
+    /// <summary>
+    /// Bumped whenever the visible content may have changed; reflow jobs use it
+    /// instead of hashing every cell of the screen.
+    /// </summary>
+    public long Version { get; private set; }
+
+    public void MarkMutated() => Version++;
     public IReadOnlyList<TerminalLine> Scrollback => _scrollback;
     public int ScrollbackCount
     {
@@ -124,6 +149,7 @@ public sealed partial class ScreenBuffer
         for (int i = 0; i < Columns; i += 8) _tabStops[i] = true;
         _savedMain = default;
         _savedAlt = default;
+        MarkMutated();
     }
 
     private static TerminalLine[] CreateLines(int rows, int columns)
