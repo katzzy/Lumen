@@ -32,6 +32,10 @@ public sealed class TerminalSession : IDisposable
     private CancellationTokenSource? _transferCts;
     private readonly object _echoLock = new();
     private readonly StringBuilder _echo = new();
+    /// <summary>Serializes decoding, parser state and decoder replacement.</summary>
+    private readonly object _feedLock = new();
+    private const int EchoBufferChars = 65536;
+    private const int EchoTrimChars = 32768;
     private long _echoBaseChars;
     private long _expectCursor;
     private CancellationTokenSource? _scriptCts;
@@ -196,51 +200,68 @@ public sealed class TerminalSession : IDisposable
     private void Feed(ReadOnlyMemory<byte> data)
     {
         if (_disposed) return;
-        try
+
+        // Decoding, parser state and the decoder object itself are all fed from
+        // several threads (IO, file transfer, UI reconnect), so they are serialized
+        // by one lock instead of relying on the buffer lock alone.
+        lock (_feedLock)
         {
-            int max = _encoding.GetMaxCharCount(data.Length);
-            var chars = new char[Math.Max(1, max)];
-            int count = _decoder.GetChars(data.Span, chars, flush: false);
-            if (count <= 0) return;
-            var text = new string(chars, 0, count);
-            if (text.Any(c => c > 127)) _sawNonAscii = true;
-            var detected = TryDetectVendor(text);
-            _log.Write(text);
-            lock (_echoLock)
+            if (_disposed) return;
+            try
             {
-                _echo.Append(text);
-                if (_echo.Length > 65536)
+                int max = _encoding.GetMaxCharCount(data.Length);
+                var chars = new char[Math.Max(1, max)];
+                int count = _decoder.GetChars(data.Span, chars, flush: false);
+                if (count <= 0) return;
+                var text = new string(chars, 0, count);
+                if (!_sawNonAscii && text.Any(c => c > 127)) _sawNonAscii = true;
+                var detected = TryDetectVendor(text);
+                _log.Write(text);
+                lock (_echoLock)
                 {
-                    _echo.Remove(0, 32768);
-                    _echoBaseChars += 32768;
-                    if (_expectCursor < _echoBaseChars) _expectCursor = _echoBaseChars;
+                    _echo.Append(text);
+                    if (_echo.Length > EchoBufferChars)
+                    {
+                        _echo.Remove(0, EchoTrimChars);
+                        _echoBaseChars += EchoTrimChars;
+                        if (_expectCursor < _echoBaseChars) _expectCursor = _echoBaseChars;
+                    }
                 }
-            }
-            // While read-only, do not let expect rules consume prompts: the
-            // response would be dropped and a once-only rule would stay spent.
-            if (!InputLocked && Automation.HasExpectRules) Automation.Post(text);
+                // While read-only, do not let expect rules consume prompts: the
+                // response would be dropped and a once-only rule would stay spent.
+                if (!InputLocked && Automation.HasExpectRules) Automation.Post(text);
 
-            lock (_buffer.SyncRoot)
-            {
-                _parser.Parse(text);
-                LastActivity = DateTime.Now;
-                MaybeAutoPage();
-            }
-
-            FlushParserResponses();
-
-            if (detected is not null)
-            {
-                _ui.Post(_ =>
+                lock (_buffer.SyncRoot)
                 {
-                    if (!_disposed) VendorDetected?.Invoke(detected);
-                }, null);
+                    _parser.Parse(text);
+                    LastActivity = DateTime.Now;
+                    MaybeAutoPage();
+                }
+
+                FlushParserResponses();
+
+                if (detected is not null)
+                {
+                    _ui.Post(_ =>
+                    {
+                        if (!_disposed) VendorDetected?.Invoke(detected);
+                    }, null);
+                }
+                PostUpdated();
             }
-            PostUpdated();
+            catch (Exception ex)
+            {
+                App.LogError("terminal feed", ex);
+            }
         }
-        catch (Exception ex)
+    }
+
+    /// <summary>Resets the decoder under the feed lock so no block decodes with a stale encoder.</summary>
+    private void ResetDecoder()
+    {
+        lock (_feedLock)
         {
-            App.LogError("terminal feed", ex);
+            _decoder = _encoding.GetDecoder();
         }
     }
 
@@ -292,6 +313,7 @@ public sealed class TerminalSession : IDisposable
         if (!_sawNonAscii)
         {
             _encoding = EncodingUtil.Resolve(vendor.Encoding);
+            // TryDetectVendor already runs inside Feed's lock.
             _decoder = _encoding.GetDecoder();
             _profile.Encoding = vendor.Encoding;
         }
@@ -395,7 +417,7 @@ public sealed class TerminalSession : IDisposable
         if (_disposed || IsConnected) return;
         IsConnected = true;
         if (_profile.AutoLog && _settings.AutoLog) StartLog();
-        _decoder = _encoding.GetDecoder();
+        ResetDecoder();
         ClearEchoBuffer();
         Automation.Reset();
         InjectSystem("串口已重新连接");
@@ -849,7 +871,7 @@ public sealed class TerminalSession : IDisposable
             throw new InvalidOperationException("已有文件传输正在进行。");
         }
 
-        _decoder = _encoding.GetDecoder();
+        ResetDecoder();
         ClearEchoBuffer();
         var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
         _transferCts = linked;
@@ -868,7 +890,7 @@ public sealed class TerminalSession : IDisposable
             // decoder state so a mid-character cancellation cannot corrupt output.
             var remaining = channel.TakeRemaining();
             channel.Dispose();
-            _decoder = _encoding.GetDecoder();
+            ResetDecoder();
             if (remaining.Length > 0 && !_disposed) Feed(remaining);
         }
     }
