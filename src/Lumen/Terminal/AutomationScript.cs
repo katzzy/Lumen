@@ -1,3 +1,5 @@
+using Lumen.Models;
+
 namespace Lumen.Terminal;
 
 public enum ScriptStepKind
@@ -13,7 +15,8 @@ public sealed record ScriptStep(
     ScriptStepKind Kind,
     string Text,
     int TimeoutMs = 10000,
-    bool IsRegex = true);
+    bool IsRegex = true,
+    bool ContinueOnTimeout = false);
 
 public static class AutomationScript
 {
@@ -21,17 +24,21 @@ public static class AutomationScript
     private static readonly System.Buffers.SearchValues<char> ArgumentSeparators =
         System.Buffers.SearchValues.Create(" \t");
 
+    public const int DefaultExpectTimeoutMs = 10000;
+    public const int MinExpectTimeoutMs = 100;
+    public const int MaxExpectTimeoutMs = 600000;
+
     public const string HelpText =
         "脚本命令：\n" +
-        "  send <转义文本>       发送原始字节，支持 \\x1B、\\r\\n、^C\n" +
-        "  sendline <文本>       发送文本并追加回车\n" +
-        "  wait <毫秒>           等待\n" +
-        "  expect <正则> [毫秒]  等待设备输出匹配，超时继续\n" +
-        "  expect @<毫秒> <正则>  显式指定超时，避免末尾数字歧义\n" +
-        "  expect! <文本> [毫秒] 按字面量等待\n" +
-        "  expect! @<毫秒> <文本>\n" +
-        "  log <文本>           在终端显示本地提示\n" +
-        "# 开头为注释";
+        "  send <转义文本>           发送原始字节，支持 \\x1B、\\r\\n、^C、\\^\n" +
+        "  sendline <文本>           发送文本并追加回车（首尾空格原样发送）\n" +
+        "  wait <毫秒>               等待\n" +
+        "  expect @<毫秒> <正则>     等待设备输出匹配；超时中止脚本\n" +
+        "  expect? @<毫秒> <正则>    同上，但超时后继续执行\n" +
+        "  expect! @<毫秒> <文本>    按字面量等待，超时中止\n" +
+        "  expect!? @<毫秒> <文本>   字面量 + 超时继续\n" +
+        "  log <文本>                在终端显示本地提示\n" +
+        "# 开头为注释；超时只能写成 @<毫秒>，行尾数字属于匹配模式";
 
     public static bool TryParse(string? script, out List<ScriptStep> steps, out string error)
     {
@@ -40,12 +47,14 @@ public static class AutomationScript
         var lines = (script ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
         for (int i = 0; i < lines.Length; i++)
         {
-            var line = lines[i].Trim();
+            // Only leading whitespace is ignored: send/sendline must be able to
+            // transmit trailing spaces.
+            var line = lines[i].TrimStart();
             if (line.Length == 0 || line.StartsWith('#')) continue;
 
             int space = line.IndexOfAny(ArgumentSeparators);
             var command = (space < 0 ? line : line[..space]).ToLowerInvariant();
-            var argument = space < 0 ? "" : line[(space + 1)..].Trim();
+            var argument = space < 0 ? "" : line[(space + 1)..];
 
             switch (command)
             {
@@ -58,22 +67,32 @@ public static class AutomationScript
                     break;
                 case "wait":
                 case "sleep":
-                    if (!int.TryParse(argument, out int waitMs) || waitMs < 0 || waitMs > 3600000)
+                    if (!int.TryParse(argument.Trim(), out int waitMs) || waitMs < 0 || waitMs > 3600000)
                         return Fail(i, "wait 需要 0 - 3600000 毫秒", out steps, out error);
-                    steps.Add(new ScriptStep(ScriptStepKind.Wait, argument, waitMs));
+                    steps.Add(new ScriptStep(ScriptStepKind.Wait, argument.Trim(), waitMs));
                     break;
                 case "expect":
-                    if (!TryParseExpect(argument, isRegex: true, out var expectStep, out var expectError))
+                case "expect?":
+                    if (!TryParseExpect(
+                            argument, isRegex: true, continueOnTimeout: command.EndsWith('?'),
+                            out var expectStep, out var expectError))
+                    {
                         return Fail(i, expectError, out steps, out error);
+                    }
                     steps.Add(expectStep!);
                     break;
                 case "expect!":
-                    if (!TryParseExpect(argument, isRegex: false, out var literalStep, out var literalError))
+                case "expect!?":
+                    if (!TryParseExpect(
+                            argument, isRegex: false, continueOnTimeout: command.EndsWith('?'),
+                            out var literalStep, out var literalError))
+                    {
                         return Fail(i, literalError, out steps, out error);
+                    }
                     steps.Add(literalStep!);
                     break;
                 case "log":
-                    steps.Add(new ScriptStep(ScriptStepKind.Log, argument));
+                    steps.Add(new ScriptStep(ScriptStepKind.Log, argument.Trim()));
                     break;
                 default:
                     return Fail(i, $"未知脚本命令：{command}", out steps, out error);
@@ -84,51 +103,29 @@ public static class AutomationScript
     }
 
     private static bool TryParseExpect(
-        string argument, bool isRegex, out ScriptStep? step, out string error)
+        string argument, bool isRegex, bool continueOnTimeout, out ScriptStep? step, out string error)
     {
         step = null;
         error = "";
-        if (argument.Length == 0)
-        {
-            error = "expect 缺少匹配模式";
-            return false;
-        }
 
-        var text = argument;
-        int timeout = 10000;
-        bool explicitTimeout = false;
+        var text = argument.Trim();
+        int timeout = DefaultExpectTimeoutMs;
 
-        // Preferred form: "expect @500 <pattern>". It removes the ambiguity
-        // where a pattern such as "ADC 1023" would otherwise be read as a
-        // pattern plus a trailing timeout.
-        if (argument.Length > 2 && argument[0] == '@')
+        // Only the explicit "@500" form sets the timeout. An implicit trailing
+        // number made "expect Listening on port 80" fail (and "port 8080" wait
+        // for a pattern with the port cut off).
+        if (text.Length > 2 && text[0] == '@')
         {
-            int firstSpace = argument.IndexOfAny(ArgumentSeparators);
-            if (firstSpace > 1 && int.TryParse(argument[1..firstSpace], out int explicitMs))
+            int firstSpace = text.IndexOfAny(ArgumentSeparators);
+            if (firstSpace > 1 && int.TryParse(text[1..firstSpace], out int explicitMs))
             {
-                if (explicitMs < 100 || explicitMs > 600000)
+                if (explicitMs < MinExpectTimeoutMs || explicitMs > MaxExpectTimeoutMs)
                 {
-                    error = "expect 超时需在 100 - 600000 毫秒之间";
+                    error = $"expect 超时需在 {MinExpectTimeoutMs} - {MaxExpectTimeoutMs} 毫秒之间";
                     return false;
                 }
                 timeout = explicitMs;
-                text = argument[(firstSpace + 1)..].Trim();
-                explicitTimeout = true;
-            }
-        }
-
-        if (!explicitTimeout)
-        {
-            int space = argument.LastIndexOfAny(ArgumentSeparators);
-            if (space > 0 && int.TryParse(argument[(space + 1)..], out int parsed))
-            {
-                if (parsed < 100 || parsed > 600000)
-                {
-                    error = "expect 超时需在 100 - 600000 毫秒之间";
-                    return false;
-                }
-                timeout = parsed;
-                text = argument[..space].Trim();
+                text = text[(firstSpace + 1)..].Trim();
             }
         }
 
@@ -138,23 +135,13 @@ public static class AutomationScript
             return false;
         }
 
-        if (isRegex)
+        if (isRegex && !RegexFactory.TryCompile(text, out _, out string regexError))
         {
-            try
-            {
-                _ = new System.Text.RegularExpressions.Regex(
-                    text,
-                    System.Text.RegularExpressions.RegexOptions.CultureInvariant,
-                    TimeSpan.FromMilliseconds(200));
-            }
-            catch (Exception ex)
-            {
-                error = $"expect 正则无效：{ex.Message}";
-                return false;
-            }
+            error = $"expect 正则无效：{regexError}";
+            return false;
         }
 
-        step = new ScriptStep(ScriptStepKind.Expect, text, timeout, isRegex);
+        step = new ScriptStep(ScriptStepKind.Expect, text, timeout, isRegex, continueOnTimeout);
         return true;
     }
 
@@ -186,9 +173,9 @@ public static class AutomationScriptRunner
             {
                 case ScriptStepKind.Send:
                 case ScriptStepKind.SendLine:
-                    if (!session.TryEncodeEscaped(step.Text, out var bytes))
+                    if (!session.TryEncodeEscaped(step.Text, out var bytes, out string encodeError))
                     {
-                        throw new InvalidOperationException($"无法解析转义文本：{step.Text}");
+                        throw new InvalidOperationException($"无法解析转义文本：{encodeError}");
                     }
                     if (step.Kind == ScriptStepKind.SendLine)
                     {
@@ -213,7 +200,14 @@ public static class AutomationScriptRunner
                         step.Text, step.IsRegex, step.TimeoutMs, token).ConfigureAwait(false);
                     if (!matched)
                     {
-                        session.InjectSystem($"脚本：等待输出超时：{step.Text}", true);
+                        // Sending the next step after a missed prompt could type a
+                        // password or command into the wrong context, so a timeout
+                        // ends the script unless the step opted out with "?".
+                        if (!step.ContinueOnTimeout)
+                        {
+                            throw new InvalidOperationException($"等待输出超时（{step.TimeoutMs} ms）：{step.Text}");
+                        }
+                        session.InjectSystem($"脚本：等待输出超时，继续执行：{step.Text}", true);
                     }
                     break;
 

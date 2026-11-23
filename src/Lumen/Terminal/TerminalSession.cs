@@ -472,7 +472,11 @@ public sealed class TerminalSession : IDisposable
     }
 
     public bool TryEncodeEscaped(string text, out byte[] bytes) =>
-        ByteSequenceParser.TryParse(text, ByteInputMode.Escape, _encoding, out bytes, out _);
+        TryEncodeEscaped(text, out bytes, out _);
+
+    /// <summary>Encodes escaped input, keeping the parser's error for the caller.</summary>
+    public bool TryEncodeEscaped(string text, out byte[] bytes, out string error) =>
+        ByteSequenceParser.TryParse(text, ByteInputMode.Escape, _encoding, out bytes, out error);
 
     public bool IsScriptRunning => Volatile.Read(ref _scriptRunning) != 0;
 

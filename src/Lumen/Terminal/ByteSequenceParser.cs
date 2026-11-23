@@ -170,6 +170,10 @@ public static class ByteSequenceParser
                 case '\\':
                     result.Add(0x5C);
                     break;
+                case '^':
+                    // Escape the caret so a literal "^C" or "x^y" can be sent.
+                    result.Add(0x5E);
+                    break;
                 case '\'':
                     result.Add(0x27);
                     break;

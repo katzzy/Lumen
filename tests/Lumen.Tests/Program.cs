@@ -226,6 +226,10 @@ Check("control caret", ByteSequenceParser.TryParse("^C", ByteInputMode.Escape, E
 Check("unicode escape", ByteSequenceParser.TryParse("\\u4E2D", ByteInputMode.Escape, Encoding.UTF8, out var uBytes, out _)
     && uBytes.SequenceEqual(new byte[] { 0xE4, 0xB8, 0xAD }), string.Join(",", uBytes));
 Check("bad escape rejected", !ByteSequenceParser.TryParse("\\q", ByteInputMode.Escape, Encoding.UTF8, out _, out _));
+Check("escaped caret is literal",
+    ByteSequenceParser.TryParse("\\^C x\\^y", ByteInputMode.Escape, Encoding.UTF8, out var caretBytes, out _) &&
+    caretBytes.SequenceEqual(Encoding.ASCII.GetBytes("^C x^y")),
+    string.Join(",", caretBytes));
 Check("text mode", ByteSequenceParser.TryParse("AB", ByteInputMode.Text, Encoding.ASCII, out var textBytes, out _)
     && textBytes.SequenceEqual(new byte[] { 0x41, 0x42 }), string.Join(",", textBytes));
 
@@ -1432,13 +1436,37 @@ Check("profile clone is null safe",
 
 Check("script parse",
     AutomationScript.TryParse(
-        "sendline enable\nwait 50\nexpect Password: 500\nlog ready", out var scriptSteps, out _)
+        "sendline enable\nwait 50\nexpect @500 Password: 500\nlog ready", out var scriptSteps, out _)
     && scriptSteps.Count == 4
     && scriptSteps[0].Kind == ScriptStepKind.SendLine
     && scriptSteps[1].Kind == ScriptStepKind.Wait
     && scriptSteps[2].Kind == ScriptStepKind.Expect
     && scriptSteps[2].TimeoutMs == 500
+    && scriptSteps[2].Text == "Password: 500"
     && scriptSteps[3].Kind == ScriptStepKind.Log);
+Check("expect keeps a trailing number in the pattern",
+    AutomationScript.TryParse("expect Listening on port 80", out var trailingSteps, out _) &&
+    trailingSteps.Count == 1 &&
+    trailingSteps[0].Text == "Listening on port 80" &&
+    trailingSteps[0].TimeoutMs == AutomationScript.DefaultExpectTimeoutMs,
+    trailingSteps.Count > 0 ? $"{trailingSteps[0].Text}/{trailingSteps[0].TimeoutMs}" : "no step");
+Check("expect timeout aborts by default",
+    AutomationScript.TryParse("expect @200 ready", out var abortSteps, out _) &&
+    abortSteps.Count == 1 && !abortSteps[0].ContinueOnTimeout);
+Check("expect? continues on timeout",
+    AutomationScript.TryParse("expect? @200 ready", out var continueSteps, out _) &&
+    continueSteps.Count == 1 && continueSteps[0].ContinueOnTimeout && continueSteps[0].IsRegex);
+Check("expect!? is literal and continues",
+    AutomationScript.TryParse("expect!? @250 ADC 1023", out var literalContinue, out _) &&
+    literalContinue.Count == 1 &&
+    !literalContinue[0].IsRegex &&
+    literalContinue[0].ContinueOnTimeout &&
+    literalContinue[0].Text == "ADC 1023",
+    literalContinue.Count > 0 ? literalContinue[0].Text : "no step");
+Check("send keeps leading and trailing spaces",
+    AutomationScript.TryParse("send  x  ", out var spacedSteps, out _) &&
+    spacedSteps.Count == 1 && spacedSteps[0].Text == " x  ",
+    spacedSteps.Count > 0 ? $"[{spacedSteps[0].Text}]" : "no step");
 Check("bad script rejected", !AutomationScript.TryParse("bogus command", out _, out _));
 Check("expect explicit timeout",
     AutomationScript.TryParse("expect @500 Password: 500", out var timedSteps, out _) &&
