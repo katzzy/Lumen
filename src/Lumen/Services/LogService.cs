@@ -9,18 +9,13 @@ public sealed class LogService : IDisposable
 {
     private static readonly ConcurrentDictionary<int, Task> Pending = new();
     private static int _pendingId;
-    private readonly object _gate = new();
-    private Channel<LogEntry>? _queue;
-    private Task? _worker;
-    private StreamWriter? _writer;
-    private string? _filePath;
-    private bool _active;
-    private bool _raw;
 
-    private bool _atLineStart = true;
-    private bool _skipLineFeed;
-    private StripState _stripState = StripState.Text;
-    private int _pendingChars;
+    private const int QueueCapacity = 8192;
+    private const int FlushThresholdChars = 8192;
+    private const int MaxSessionNameChars = 60;
+
+    private readonly object _gate = new();
+    private LogSession? _session;
 
     private enum StripState
     {
@@ -38,27 +33,55 @@ public sealed class LogService : IDisposable
         Receive,
         Transmit,
         Flush,
+        Note,
         Stop
     }
 
     private readonly record struct LogEntry(EntryKind Kind, string Text = "", bool Raw = false);
 
+    /// <summary>
+    /// One log file and the worker that writes it. All mutable writer state lives
+    /// here so a stopping worker can never close the writer of a later session.
+    /// </summary>
+    private sealed class LogSession
+    {
+        public required Channel<LogEntry> Queue { get; init; }
+        public required StreamWriter Writer { get; init; }
+        public required string FilePath { get; init; }
+        public required bool Timestamp { get; init; }
+        public required bool Raw { get; init; }
+
+        public bool AtLineStart = true;
+        public bool SkipLineFeed;
+        public StripState Strip = StripState.Text;
+        public int PendingChars;
+        public int Dropped;
+        public volatile bool Failed;
+        public Task Worker = Task.CompletedTask;
+    }
+
+    /// <summary>Raised when the writer fails (disk full, file deleted, ...).</summary>
+    public event Action<string>? Faulted;
+
     public string? FilePath
     {
-        get { lock (_gate) return _filePath; }
+        get { lock (_gate) return _session?.FilePath; }
     }
 
     public bool IsActive
     {
-        get { lock (_gate) return _active; }
+        get { lock (_gate) return _session is { Failed: false }; }
     }
 
-    public bool TimestampEnabled { get; private set; }
+    public bool TimestampEnabled
+    {
+        get { lock (_gate) return _session?.Timestamp ?? false; }
+    }
 
     /// <summary>When true, escape sequences and control characters are logged verbatim.</summary>
     public bool RawEnabled
     {
-        get { lock (_gate) return _raw; }
+        get { lock (_gate) return _session?.Raw ?? false; }
     }
 
     public static string BuildFilePath(string root, string sessionName)
@@ -78,9 +101,10 @@ public sealed class LogService : IDisposable
     private static string Sanitize(string name)
     {
         var invalid = Path.GetInvalidFileNameChars();
-        var sb = new StringBuilder(name.Length);
+        var sb = new StringBuilder(Math.Min(name.Length, MaxSessionNameChars));
         foreach (var ch in name)
         {
+            if (sb.Length >= MaxSessionNameChars) break;
             sb.Append(invalid.Contains(ch) || ch == ' ' ? '_' : ch);
         }
         var value = sb.ToString().Trim('_');
@@ -91,64 +115,94 @@ public sealed class LogService : IDisposable
     {
         Stop();
         Directory.CreateDirectory(Path.GetDirectoryName(path) ?? ".");
-        var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-        var writer = new StreamWriter(stream, encoding) { AutoFlush = false };
-        var queue = Channel.CreateBounded<LogEntry>(new BoundedChannelOptions(8192)
+
+        var queue = Channel.CreateBounded<LogEntry>(new BoundedChannelOptions(QueueCapacity)
         {
             SingleReader = true,
             SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropOldest
+            // Wait keeps TryWrite non-blocking but honest: a full queue reports
+            // back so Write can count what it drops instead of losing it silently.
+            FullMode = BoundedChannelFullMode.Wait
         });
 
-        lock (_gate)
+        var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+        var writer = new StreamWriter(stream, encoding) { AutoFlush = false };
+        var session = new LogSession
         {
-            _writer = writer;
-            _filePath = path;
-            _active = true;
-            _raw = raw;
-            _queue = queue;
+            Queue = queue,
+            Writer = writer,
+            FilePath = path,
+            Timestamp = timestamp,
+            Raw = raw
+        };
+
+        try
+        {
+            if (timestamp)
+            {
+                writer.Write($"{FullStamp()} 会话开始{Environment.NewLine}");
+            }
+        }
+        catch (Exception ex)
+        {
+            // Do not leave a half-started session behind: no worker, no file.
+            App.LogError("log start", ex);
+            try
+            {
+                writer.Dispose();
+            }
+            catch
+            {
+                // ignore
+            }
+            throw;
         }
 
-        TimestampEnabled = timestamp;
-        _atLineStart = true;
-        _skipLineFeed = false;
-        _stripState = StripState.Text;
-        _pendingChars = 0;
-        if (timestamp)
-        {
-            writer.Write($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 会话开始{Environment.NewLine}");
-        }
-
-        _worker = Task.Run(() => ProcessAsync(queue.Reader));
+        lock (_gate) _session = session;
+        session.Worker = Task.Run(() => ProcessAsync(session));
     }
 
     public void Write(string text)
     {
         if (text.Length == 0) return;
-        Channel<LogEntry>? queue;
-        bool raw;
-        lock (_gate)
-        {
-            queue = _queue;
-            raw = _raw;
-        }
-        queue?.Writer.TryWrite(new LogEntry(EntryKind.Receive, text, raw));
+        LogSession? session;
+        lock (_gate) session = _session;
+        if (session is null) return;
+        Enqueue(session, new LogEntry(EntryKind.Receive, text, session.Raw));
     }
 
     public void WriteTx(string command)
     {
         command = command.TrimEnd('\r', '\n');
         if (command.Length == 0) return;
-        Channel<LogEntry>? queue;
-        lock (_gate) queue = _queue;
-        queue?.Writer.TryWrite(new LogEntry(EntryKind.Transmit, command));
+        LogSession? session;
+        lock (_gate) session = _session;
+        if (session is null) return;
+        Enqueue(session, new LogEntry(EntryKind.Transmit, command));
     }
 
     public void Flush()
     {
-        Channel<LogEntry>? queue;
-        lock (_gate) queue = _queue;
-        queue?.Writer.TryWrite(new LogEntry(EntryKind.Flush));
+        LogSession? session;
+        lock (_gate) session = _session;
+        if (session is null) return;
+        Enqueue(session, new LogEntry(EntryKind.Flush));
+    }
+
+    private void Enqueue(LogSession session, LogEntry entry)
+    {
+        if (session.Failed) return;
+        if (session.Queue.Writer.TryWrite(entry))
+        {
+            int dropped = Interlocked.Exchange(ref session.Dropped, 0);
+            if (dropped > 0)
+            {
+                // Leave a visible trace in the file instead of a silent gap.
+                session.Queue.Writer.TryWrite(new LogEntry(EntryKind.Note, $"[已丢弃 {dropped} 条日志]"));
+            }
+            return;
+        }
+        Interlocked.Increment(ref session.Dropped);
     }
 
     public void Stop()
@@ -165,29 +219,22 @@ public sealed class LogService : IDisposable
 
     public Task StopAsync()
     {
-        Channel<LogEntry>? queue;
-        Task? worker;
+        LogSession? session;
         lock (_gate)
         {
-            queue = _queue;
-            worker = _worker;
-            _queue = null;
-            _worker = null;
-            _active = false;
-            _raw = false;
+            session = _session;
+            _session = null;
         }
 
-        if (queue is null || worker is null) return Task.CompletedTask;
+        if (session is null) return Task.CompletedTask;
 
-        queue.Writer.TryWrite(new LogEntry(EntryKind.Stop));
-        queue.Writer.TryComplete();
+        session.Queue.Writer.TryWrite(new LogEntry(EntryKind.Stop));
+        session.Queue.Writer.TryComplete();
         int id = Interlocked.Increment(ref _pendingId);
-        Pending[id] = worker;
-        return worker.ContinueWith(_ =>
-        {
-            if (Pending.TryRemove(id, out var removedTask)) GC.KeepAlive(removedTask);
-            lock (_gate) _filePath = null;
-        }, TaskScheduler.Default);
+        Pending[id] = session.Worker;
+        return session.Worker.ContinueWith(
+            _ => Pending.TryRemove(id, out Task? _),
+            TaskScheduler.Default);
     }
 
     public static void WaitForPending(int milliseconds)
@@ -202,26 +249,30 @@ public sealed class LogService : IDisposable
         }
     }
 
-    private async Task ProcessAsync(ChannelReader<LogEntry> reader)
+    private async Task ProcessAsync(LogSession session)
     {
         try
         {
-            await foreach (var entry in reader.ReadAllAsync().ConfigureAwait(false))
+            await foreach (var entry in session.Queue.Reader.ReadAllAsync().ConfigureAwait(false))
             {
                 switch (entry.Kind)
                 {
                     case EntryKind.Receive:
-                        WriteRaw(entry.Text, entry.Raw);
+                        WriteRaw(session, entry.Text, entry.Raw);
                         break;
                     case EntryKind.Transmit:
-                        WriteTxCore(entry.Text);
+                        WriteTxCore(session, entry.Text);
                         break;
                     case EntryKind.Flush:
-                        FlushCore();
+                        FlushCore(session);
+                        break;
+                    case EntryKind.Note:
+                        WriteVerbatim(session, entry.Text + Environment.NewLine);
+                        FlushCore(session);
                         break;
                     case EntryKind.Stop:
-                        FlushCore();
-                        WriteEnd();
+                        FlushCore(session);
+                        WriteEnd(session);
                         return;
                 }
             }
@@ -229,96 +280,115 @@ public sealed class LogService : IDisposable
         catch (Exception ex)
         {
             App.LogError("log writer", ex);
+            session.Failed = true;
+            RaiseFaulted($"日志写入失败：{ex.Message}");
         }
         finally
         {
             try
             {
-                _writer?.Dispose();
+                session.Writer.Dispose();
             }
             catch
             {
                 // ignore
             }
-            _writer = null;
-            lock (_gate) _active = false;
+
+            // Only drop our own registration; a newer session may already be live.
+            lock (_gate)
+            {
+                if (ReferenceEquals(_session, session)) _session = null;
+            }
         }
     }
 
-    private void WriteRaw(string text, bool raw)
+    private void RaiseFaulted(string message)
     {
-        if (_writer is null) return;
+        try
+        {
+            Faulted?.Invoke(message);
+        }
+        catch (Exception ex)
+        {
+            App.LogError("log faulted handler", ex);
+        }
+    }
 
+    private static string ShortStamp() => $"[{DateTime.Now:HH:mm:ss}] ";
+    private static string FullStamp() => $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}]";
+
+    private static void WriteRaw(LogSession session, string text, bool raw)
+    {
         if (raw)
         {
-            WriteVerbatim(text);
-            _pendingChars += text.Length;
-            if (_pendingChars >= 8192) FlushCore();
+            WriteVerbatim(session, text);
+            session.PendingChars += text.Length;
+            if (session.PendingChars >= FlushThresholdChars) FlushCore(session);
             return;
         }
 
         int index = 0;
         while (index < text.Length)
         {
-            if (_stripState != StripState.Text)
+            if (session.Strip != StripState.Text)
             {
-                ConsumeEscape(text[index]);
+                ConsumeEscape(session, text[index]);
                 index++;
                 continue;
             }
 
             int escape = text.IndexOf('\x1b', index);
             int end = escape < 0 ? text.Length : escape;
-            WriteVisible(text.AsSpan(index, end - index));
+            WriteVisible(session, text.AsSpan(index, end - index));
             if (escape < 0) break;
 
-            _stripState = StripState.Escape;
+            session.Strip = StripState.Escape;
             index = end + 1;
         }
 
-        _pendingChars += text.Length;
-        if (_pendingChars >= 8192) FlushCore();
+        session.PendingChars += text.Length;
+        if (session.PendingChars >= FlushThresholdChars) FlushCore(session);
     }
 
-    private void ConsumeEscape(char ch)
+    private static void ConsumeEscape(LogSession session, char ch)
     {
-        switch (_stripState)
+        switch (session.Strip)
         {
             case StripState.Escape:
-                if (ch == '[') _stripState = StripState.Csi;
-                else if (ch == ']') _stripState = StripState.Osc;
-                else if (ch == 'P') _stripState = StripState.Dcs;
-                else _stripState = StripState.Text;
+                if (ch == '[') session.Strip = StripState.Csi;
+                else if (ch == ']') session.Strip = StripState.Osc;
+                else if (ch == 'P') session.Strip = StripState.Dcs;
+                else session.Strip = StripState.Text;
                 break;
 
             case StripState.Csi:
-                if (ch >= 0x40 && ch <= 0x7e) _stripState = StripState.Text;
-                else if (ch == '\x1b') _stripState = StripState.Escape;
+                if (ch >= 0x40 && ch <= 0x7e) session.Strip = StripState.Text;
+                else if (ch == '\x1b') session.Strip = StripState.Escape;
                 break;
 
             case StripState.Osc:
-                if (ch == '\a') _stripState = StripState.Text;
-                else if (ch == '\x1b') _stripState = StripState.OscEscape;
+                if (ch == '\a') session.Strip = StripState.Text;
+                else if (ch == '\x1b') session.Strip = StripState.OscEscape;
                 break;
 
             case StripState.OscEscape:
-                _stripState = ch == '\\' ? StripState.Text : StripState.Osc;
+                session.Strip = ch == '\\' ? StripState.Text : StripState.Osc;
                 break;
 
             case StripState.Dcs:
-                if (ch == '\x1b') _stripState = StripState.DcsEscape;
-                else if (ch == '\a') _stripState = StripState.Text;
+                if (ch == '\x1b') session.Strip = StripState.DcsEscape;
+                else if (ch == '\a') session.Strip = StripState.Text;
                 break;
 
             case StripState.DcsEscape:
-                _stripState = ch == '\\' ? StripState.Text : StripState.Dcs;
+                session.Strip = ch == '\\' ? StripState.Text : StripState.Dcs;
                 break;
         }
     }
 
-    private void WriteVisible(ReadOnlySpan<char> span)
+    private static void WriteVisible(LogSession session, ReadOnlySpan<char> span)
     {
-        if (_writer is null || span.IsEmpty) return;
+        if (span.IsEmpty) return;
 
         bool simple = true;
         foreach (char ch in span)
@@ -332,13 +402,13 @@ public sealed class LogService : IDisposable
 
         if (simple)
         {
-            if (_skipLineFeed) _skipLineFeed = false;
-            if (_atLineStart)
+            if (session.SkipLineFeed) session.SkipLineFeed = false;
+            if (session.AtLineStart)
             {
-                if (TimestampEnabled) _writer.Write($"[{DateTime.Now:HH:mm:ss}] ");
-                _atLineStart = false;
+                if (session.Timestamp) session.Writer.Write(ShortStamp());
+                session.AtLineStart = false;
             }
-            _writer.Write(span);
+            session.Writer.Write(span);
             return;
         }
 
@@ -346,96 +416,92 @@ public sealed class LogService : IDisposable
         {
             if (ch == '\r')
             {
-                _skipLineFeed = true;
+                session.SkipLineFeed = true;
                 continue;
             }
 
             if (ch == '\n')
             {
-                _writer.Write('\n');
-                _atLineStart = true;
-                _skipLineFeed = false;
+                session.Writer.Write('\n');
+                session.AtLineStart = true;
+                session.SkipLineFeed = false;
                 continue;
             }
 
-            if (_skipLineFeed) _skipLineFeed = false;
+            if (session.SkipLineFeed) session.SkipLineFeed = false;
             if (char.IsControl(ch) && ch != '\t') continue;
 
-            if (_atLineStart)
+            if (session.AtLineStart)
             {
-                if (TimestampEnabled) _writer.Write($"[{DateTime.Now:HH:mm:ss}] ");
-                _atLineStart = false;
+                if (session.Timestamp) session.Writer.Write(ShortStamp());
+                session.AtLineStart = false;
             }
-            _writer.Write(ch);
+            session.Writer.Write(ch);
         }
     }
 
-    private void WriteVerbatim(string text)
+    private static void WriteVerbatim(LogSession session, string text)
     {
-        if (_writer is null) return;
-
         foreach (char ch in text)
         {
-            if (_atLineStart && ch != '\r' && ch != '\n')
+            if (session.AtLineStart && ch != '\r' && ch != '\n')
             {
-                if (TimestampEnabled) _writer.Write($"[{DateTime.Now:HH:mm:ss}] ");
-                _atLineStart = false;
+                if (session.Timestamp) session.Writer.Write(ShortStamp());
+                session.AtLineStart = false;
             }
 
-            _writer.Write(ch);
+            session.Writer.Write(ch);
 
             if (ch == '\n')
             {
-                _atLineStart = true;
-                _skipLineFeed = false;
+                session.AtLineStart = true;
+                session.SkipLineFeed = false;
             }
         }
     }
 
-    private void WriteTxCore(string command)
+    private static void WriteTxCore(LogSession session, string command)
     {
-        if (_writer is null) return;
-
-        if (!_atLineStart)
+        if (!session.AtLineStart)
         {
-            _writer.Write(Environment.NewLine);
-            _atLineStart = true;
-            _skipLineFeed = false;
+            session.Writer.Write(Environment.NewLine);
+            session.AtLineStart = true;
+            session.SkipLineFeed = false;
         }
-        if (TimestampEnabled) _writer.Write($"[{DateTime.Now:HH:mm:ss}] ");
-        _writer.Write("[TX] ");
-        _writer.Write(command);
-        _writer.Write(Environment.NewLine);
-        _atLineStart = true;
-        _skipLineFeed = false;
+        if (session.Timestamp) session.Writer.Write(ShortStamp());
+        session.Writer.Write("[TX] ");
+        session.Writer.Write(command);
+        session.Writer.Write(Environment.NewLine);
+        session.AtLineStart = true;
+        session.SkipLineFeed = false;
 
-        _pendingChars += command.Length + 8;
-        if (_pendingChars >= 8192) FlushCore();
+        session.PendingChars += command.Length + 8;
+        if (session.PendingChars >= FlushThresholdChars) FlushCore(session);
     }
 
-    private void FlushCore()
+    private static void FlushCore(LogSession session)
     {
         try
         {
-            _writer?.Flush();
-            _pendingChars = 0;
+            session.Writer.Flush();
+            session.PendingChars = 0;
         }
         catch (Exception ex)
         {
             App.LogError("log flush", ex);
+            session.Failed = true;
         }
     }
 
-    private void WriteEnd()
+    private static void WriteEnd(LogSession session)
     {
-        if (_writer is null) return;
         try
         {
-            if (TimestampEnabled)
+            if (session.Timestamp)
             {
-                _writer.Write($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 会话结束{Environment.NewLine}");
+                session.Writer.Write($"{FullStamp()} 会话结束{Environment.NewLine}");
             }
-            _writer.Flush();
+            session.Writer.Flush();
         }
         catch (Exception ex)
         {
