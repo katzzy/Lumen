@@ -4,8 +4,14 @@ using System.Text.Json.Serialization;
 
 public sealed class AppSettings
 {
+    public const int MinFontSize = 8;
+    public const int MaxFontSize = 40;
+    public const int MinScrollbackLines = 1000;
+    public const int MaxScrollbackLines = 100000;
+    public const string DefaultFontFamily = "Consolas";
+
     public double FontSize { get; set; } = 14;
-    public string FontFamily { get; set; } = "Consolas";
+    public string FontFamily { get; set; } = DefaultFontFamily;
     public int ScrollbackLines { get; set; } = 10000;
     public string LogRoot { get; set; } = "";
     public bool AutoLog { get; set; } = true;
@@ -14,6 +20,22 @@ public sealed class AppSettings
     public bool AutoReconnect { get; set; } = true;
     public bool ConfirmDangerousPaste { get; set; } = true;
     public int DefaultPasteDelayMs { get; set; } = 100;
+
+    /// <summary>
+    /// Repairs hand-edited settings.json: JSON may contain nulls and out-of-range
+    /// numbers even though the C# properties are non-nullable.
+    /// </summary>
+    public void Normalize()
+    {
+        FontSize = Math.Clamp(FontSize <= 0 ? 14 : FontSize, MinFontSize, MaxFontSize);
+        FontFamily = string.IsNullOrWhiteSpace(FontFamily) ? DefaultFontFamily : FontFamily;
+        ScrollbackLines = Math.Clamp(
+            ScrollbackLines <= 0 ? 10000 : ScrollbackLines,
+            MinScrollbackLines,
+            MaxScrollbackLines);
+        LogRoot ??= "";
+        DefaultPasteDelayMs = Math.Clamp(DefaultPasteDelayMs, 0, 5000);
+    }
 
     [JsonIgnore]
     public string EffectiveLogRoot => string.IsNullOrWhiteSpace(LogRoot)

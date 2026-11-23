@@ -68,6 +68,47 @@ public sealed class SessionProfile
     }
 
     /// <summary>
+    /// Copies every persisted field from <paramref name="source"/> into this
+    /// instance without changing its identity. Tabs and the session list keep
+    /// sharing one profile object, so an edit must not replace it.
+    /// </summary>
+    public void ApplyFrom(SessionProfile source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        Id = source.Id;
+        Name = source.Name;
+        Group = source.Group;
+        VendorId = source.VendorId;
+        TransportKind = source.TransportKind;
+        PipeName = source.PipeName;
+        Serial = source.Serial?.Clone() ?? new SerialConfig();
+        Encoding = source.Encoding;
+        FontSize = source.FontSize;
+        TerminalColumns = source.TerminalColumns;
+        AutoLog = source.AutoLog;
+        AutoPaging = source.AutoPaging;
+        LogDirectory = source.LogDirectory;
+        PasteLineDelayMs = source.PasteLineDelayMs;
+        SendCharDelayMs = source.SendCharDelayMs;
+        WaitForEcho = source.WaitForEcho;
+        EchoTimeoutMs = source.EchoTimeoutMs;
+        RawLog = source.RawLog;
+        AutoReconnect = source.AutoReconnect;
+        InitCommands = source.InitCommands;
+        ConfirmDangerousPaste = source.ConfirmDangerousPaste;
+        QuickCommands = (source.QuickCommands ?? new())
+            .Where(q => q is not null).Select(q => q.Clone()).ToList();
+        Script = source.Script;
+        ScriptAutoRun = source.ScriptAutoRun;
+        ExpectRules = (source.ExpectRules ?? new())
+            .Where(r => r is not null).Select(r => r.Clone()).ToList();
+        HighlightRules = (source.HighlightRules ?? new())
+            .Where(r => r is not null).Select(r => r.Clone()).ToList();
+        Normalize();
+    }
+
+    /// <summary>
     /// Repairs profiles that came from older or hand-edited session JSON.
     /// JSON can legally contain nulls even though the C# properties are
     /// non-nullable, and the UI assumes the collections are populated.
@@ -83,11 +124,26 @@ public sealed class SessionProfile
         InitCommands ??= "";
         Script ??= "";
 
+        if (!Enum.IsDefined(TransportKind)) TransportKind = SessionTransportKind.Serial;
+
         Serial ??= new SerialConfig();
-        Serial.PortName = string.IsNullOrWhiteSpace(Serial.PortName) ? "COM1" : Serial.PortName;
-        if (Serial.BaudRate is < 300 or > 921600) Serial.BaudRate = 9600;
-        Serial.DataBits = Math.Clamp(Serial.DataBits, 5, 8);
-        Serial.BreakDurationMs = Math.Clamp(Serial.BreakDurationMs, 10, 5000);
+        Serial.PortName = SerialConfig.IsValidPortName(Serial.PortName) ? Serial.PortName.Trim() : "COM1";
+        // USB-UART bridges commonly run at 1.5M/3M, so only reject what the
+        // transport cannot drive rather than clamping everything above 921600.
+        if (Serial.BaudRate is < SerialConfig.MinBaudRate or > SerialConfig.MaxBaudRate)
+        {
+            Serial.BaudRate = SerialConfig.DefaultBaudRate;
+        }
+        Serial.DataBits = Math.Clamp(Serial.DataBits, SerialConfig.MinDataBits, SerialConfig.MaxDataBits);
+        Serial.BreakDurationMs = Math.Clamp(
+            Serial.BreakDurationMs,
+            SerialConfig.MinBreakDurationMs,
+            SerialConfig.MaxBreakDurationMs);
+        // Enums are persisted as numbers, so a hand-edited file can carry a value
+        // that would otherwise reach the Win32 layer.
+        if (!Enum.IsDefined(Serial.Parity)) Serial.Parity = SerialParity.None;
+        if (!Enum.IsDefined(Serial.StopBits)) Serial.StopBits = SerialStopBits.One;
+        if (!Enum.IsDefined(Serial.FlowControl)) Serial.FlowControl = SerialFlowControl.None;
 
         FontSize = Math.Clamp(FontSize <= 0 ? 14 : FontSize, 8, 40);
         TerminalColumns = TerminalColumns is 80 or 132 ? TerminalColumns : 0;
@@ -127,10 +183,10 @@ public sealed class SessionProfile
     [JsonIgnore]
     public string DisplayPort => TransportKind == SessionTransportKind.NamedPipe
         ? PipeName
-        : Serial.PortName;
+        : Serial?.PortName ?? "";
 
     [JsonIgnore]
     public string DisplaySummary => TransportKind == SessionTransportKind.NamedPipe
         ? $"管道 · {PipeName}"
-        : $"{Serial.PortName} · {Serial.BaudRate}";
+        : Serial is null ? "" : $"{Serial.PortName} · {Serial.BaudRate}";
 }

@@ -55,6 +55,26 @@ public partial class App : Application
         var window = new MainWindow(Settings, Store, e.Args);
         MainWindow = window;
         window.Show();
+
+        ReportStartupWarnings();
+    }
+
+    /// <summary>
+    /// Surfaces unreadable session/settings files: the damaged file was moved
+    /// aside, so the user has to know their list was reset.
+    /// </summary>
+    private static void ReportStartupWarnings()
+    {
+        var warnings = new List<string>();
+        if (SettingsService.LoadWarning is { } settingsWarning) warnings.Add(settingsWarning);
+        if (Store.LoadWarning is { } storeWarning) warnings.Add(storeWarning);
+        if (warnings.Count == 0) return;
+
+        MessageBox.Show(
+            string.Join(Environment.NewLine + Environment.NewLine, warnings),
+            "Lumen Terminal",
+            MessageBoxButton.OK,
+            MessageBoxImage.Warning);
     }
 
     protected override void OnExit(ExitEventArgs e)

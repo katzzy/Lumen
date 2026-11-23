@@ -15,16 +15,27 @@ public sealed class SessionStore
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    private readonly string _sessionsFile;
+
+    public SessionStore(string? sessionsFile = null) =>
+        _sessionsFile = sessionsFile ?? AppPaths.SessionsFile;
+
     public List<SessionProfile> Sessions { get; private set; } = new();
+
+    /// <summary>
+    /// Non-null when the previous load had to fall back to an empty list. The
+    /// startup code shows it to the user so lost sessions are not silent.
+    /// </summary>
+    public string? LoadWarning { get; private set; }
 
     public void Load()
     {
-        bool existed = File.Exists(AppPaths.SessionsFile);
+        LoadWarning = null;
         try
         {
-            if (existed)
+            if (File.Exists(_sessionsFile))
             {
-                var json = File.ReadAllText(AppPaths.SessionsFile, Encoding.UTF8);
+                var json = File.ReadAllText(_sessionsFile, Encoding.UTF8);
                 Sessions = JsonSerializer.Deserialize<List<SessionProfile>>(json, JsonOptions) ?? new();
             }
         }
@@ -32,12 +43,13 @@ public sealed class SessionStore
         {
             App.LogError("session load", ex);
             Sessions = new();
-        }
 
-        if (!existed && Sessions.Count == 0)
-        {
-            Sessions = CreateSeedSessions();
-            Save();
+            // Never leave a damaged file where the next Save() would silently
+            // overwrite it: move it aside first, then continue with an empty list.
+            var backup = CorruptFile.Quarantine(_sessionsFile, "session quarantine");
+            LoadWarning = backup is null
+                ? $"会话文件无法读取（{ex.Message}），已重置会话列表。"
+                : $"会话文件无法读取，已备份为 {Path.GetFileName(backup)}，并重置会话列表。";
         }
 
         Sessions.RemoveAll(session => session is null);
@@ -51,11 +63,11 @@ public sealed class SessionStore
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.DataDirectory);
+            Directory.CreateDirectory(Path.GetDirectoryName(_sessionsFile) ?? AppPaths.DataDirectory);
             var json = JsonSerializer.Serialize(Sessions, JsonOptions);
-            var tmp = AppPaths.SessionsFile + ".tmp";
+            var tmp = _sessionsFile + ".tmp";
             File.WriteAllText(tmp, json, new UTF8Encoding(false));
-            File.Move(tmp, AppPaths.SessionsFile, true);
+            File.Move(tmp, _sessionsFile, true);
         }
         catch (Exception ex)
         {
@@ -114,6 +126,4 @@ public sealed class SessionStore
         if (prepared.Count > 0) Save();
         return prepared;
     }
-
-    private static List<SessionProfile> CreateSeedSessions() => new();
 }

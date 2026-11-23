@@ -27,8 +27,16 @@ public enum SerialFlowControl
 
 public sealed class SerialConfig
 {
+    public const int MinBaudRate = 300;
+    public const int MaxBaudRate = 4_000_000;
+    public const int DefaultBaudRate = 9600;
+    public const int MinBreakDurationMs = 10;
+    public const int MaxBreakDurationMs = 5000;
+    public const int MinDataBits = 5;
+    public const int MaxDataBits = 8;
+
     public string PortName { get; set; } = "COM1";
-    public int BaudRate { get; set; } = 9600;
+    public int BaudRate { get; set; } = DefaultBaudRate;
     public int DataBits { get; set; } = 8;
     public SerialParity Parity { get; set; } = SerialParity.None;
     public SerialStopBits StopBits { get; set; } = SerialStopBits.One;
@@ -43,10 +51,36 @@ public sealed class SerialConfig
 
     /// <summary>Break duration clamped to the range accepted by the UI.</summary>
     [JsonIgnore]
-    public int EffectiveBreakDurationMs => Math.Clamp(BreakDurationMs, 10, 5000);
+    public int EffectiveBreakDurationMs => Math.Clamp(BreakDurationMs, MinBreakDurationMs, MaxBreakDurationMs);
 
     [JsonIgnore]
     public string Summary => $"{PortName} · {BaudRate} · {DataBits}{ParityLetter}{StopBitsLetter}";
+
+    /// <summary>
+    /// True when the name is something the transport can try to open: a COM port
+    /// (optionally with the <c>\\.\</c> prefix) or a plain virtual/demo name. A
+    /// name that could be a file system path is never accepted.
+    /// </summary>
+    public static bool IsValidPortName(string? name)
+    {
+        var value = (name ?? "").Trim();
+        if (value.Length == 0 || value.Length > 64) return false;
+        if (value is "." or "..") return false;
+        if (value.StartsWith(@"\\.\", StringComparison.Ordinal)) value = value[4..];
+        if (value.Length == 0) return false;
+
+        if (value.StartsWith("COM", StringComparison.OrdinalIgnoreCase))
+        {
+            var digits = value[3..];
+            if (digits.Length > 0 && digits.All(char.IsAsciiDigit)) return true;
+        }
+
+        foreach (var ch in value)
+        {
+            if (!char.IsLetterOrDigit(ch) && ch != '_' && ch != '-' && ch != '.') return false;
+        }
+        return true;
+    }
 
     private string ParityLetter => Parity switch
     {
