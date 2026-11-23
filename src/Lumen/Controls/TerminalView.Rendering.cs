@@ -53,10 +53,28 @@ public sealed partial class TerminalView
         return pen;
     }
 
+    /// <summary>
+    /// Everything DrawLine needs from the shared buffer, captured under the lock so
+    /// drawing (and highlight regexes) no longer runs while the feed thread waits.
+    /// </summary>
+    private readonly record struct RenderSnapshot(
+        TerminalLine?[] Lines,
+        int StartLine,
+        int Rows,
+        int Cols,
+        int Total,
+        int MaxOffset,
+        long TotalPrinted,
+        int CursorAbsoluteLine,
+        int CursorCol,
+        int CursorStyle,
+        bool CursorVisible);
+
+    private TerminalLine?[] _snapshotLines = Array.Empty<TerminalLine?>();
+
     protected override void OnRender(DrawingContext dc)
     {
-        var bg = Palette.DefaultBackground;
-        dc.DrawRectangle(Brush(bg), null, new Rect(RenderSize));
+        dc.DrawRectangle(Brush(Palette.DefaultBackground), null, new Rect(RenderSize));
 
         if (_session is null) return;
         var buffer = _session.Buffer;
@@ -69,6 +87,8 @@ public sealed partial class TerminalView
                 ? requested
                 : Math.Max(20, (int)((ActualWidth - PadX * 2) / _cellW));
         int rows = Math.Max(3, (int)((ActualHeight - PadY * 2) / _cellH));
+
+        RenderSnapshot snapshot;
         lock (buffer.SyncRoot)
         {
             if (buffer.Columns != cols || buffer.Rows != rows)
@@ -88,60 +108,87 @@ public sealed partial class TerminalView
             _scrollOffset = Math.Clamp(_scrollOffset, 0, maxOffset);
             int startLine = total - rows - _scrollOffset;
 
-            dc.PushClip(new RectangleGeometry(new Rect(RenderSize)));
-            if (_rowCacheRows != rows || _rowCacheCols != cols)
-            {
-                _rowCache.Clear();
-                _rowCacheRows = rows;
-                _rowCacheCols = cols;
-            }
-            if (buffer.TotalPrinted == 0 && _session.IsConnected)
-            {
-                DrawWaitingHint(dc);
-            }
+            if (_snapshotLines.Length < rows) _snapshotLines = new TerminalLine?[rows];
             for (int r = 0; r < rows; r++)
             {
                 int lineIndex = startLine + r;
-                if (lineIndex < 0) continue;
-                var line = buffer.GetDisplayLine(lineIndex);
-                if (line is null) continue;
-                double y = PadY + r * _cellH;
-                long hash = ComputeRowHash(line, lineIndex, r, rows, cols, buffer);
-                if (!_rowCache.TryGetValue(r, out var entry) || entry.Hash != hash)
-                {
-                    var group = new DrawingGroup();
-                    using (var rowContext = group.Open())
-                    {
-                        DrawLine(rowContext, line, lineIndex, y, cols, buffer);
-                    }
-                    entry = (hash, group);
-                    _rowCache[r] = entry;
-                }
-                dc.DrawDrawing(entry.Group);
+                _snapshotLines[r] = lineIndex < 0 ? null : buffer.GetDisplayLine(lineIndex);
             }
 
-            if (maxOffset > 0)
-            {
-                DrawScrollBar(dc, rows, total, maxOffset);
-            }
-            if (_inputLocked)
-            {
-                var text = new FormattedText(
-                    "已锁定（只读）",
-                    CultureInfo.CurrentUICulture,
-                    FlowDirection.LeftToRight,
-                    _regular,
-                    Math.Max(11, _fontSize - 2),
-                    Brush(0xFFFFC857),
-                    VisualTreeHelper.GetDpi(this).PixelsPerDip);
-                double width = text.Width + 18;
-                double x = Math.Max(PadX, ActualWidth - width - 14);
-                dc.DrawRoundedRectangle(
-                    Brush(0xDD1A2029), LinePen(0x66F0B429), new Rect(x, PadY + 2, width, text.Height + 8), 6, 6);
-                dc.DrawText(text, new Point(x + 9, PadY + 6));
-            }
-            dc.Pop();
+            snapshot = new RenderSnapshot(
+                _snapshotLines,
+                startLine,
+                rows,
+                cols,
+                total,
+                maxOffset,
+                buffer.TotalPrinted,
+                buffer.CursorAbsoluteLine,
+                buffer.CursorCol,
+                buffer.CursorStyle,
+                buffer.CursorVisible);
         }
+
+        DrawSnapshot(dc, snapshot);
+    }
+
+    private void DrawSnapshot(DrawingContext dc, RenderSnapshot snapshot)
+    {
+        int rows = snapshot.Rows;
+        int cols = snapshot.Cols;
+
+        dc.PushClip(new RectangleGeometry(new Rect(RenderSize)));
+        if (_rowCacheRows != rows || _rowCacheCols != cols)
+        {
+            _rowCache.Clear();
+            _rowCacheRows = rows;
+            _rowCacheCols = cols;
+        }
+        if (snapshot.TotalPrinted == 0 && _session?.IsConnected == true)
+        {
+            DrawWaitingHint(dc);
+        }
+        for (int r = 0; r < rows; r++)
+        {
+            var line = snapshot.Lines[r];
+            if (line is null) continue;
+            int lineIndex = snapshot.StartLine + r;
+            double y = PadY + r * _cellH;
+            long hash = ComputeRowHash(snapshot, line, lineIndex, r);
+            if (!_rowCache.TryGetValue(r, out var entry) || entry.Hash != hash)
+            {
+                var group = new DrawingGroup();
+                using (var rowContext = group.Open())
+                {
+                    DrawLine(rowContext, snapshot, line, lineIndex, y);
+                }
+                entry = (hash, group);
+                _rowCache[r] = entry;
+            }
+            dc.DrawDrawing(entry.Group);
+        }
+
+        if (snapshot.MaxOffset > 0)
+        {
+            DrawScrollBar(dc, rows, snapshot.Total, snapshot.MaxOffset);
+        }
+        if (_inputLocked)
+        {
+            var text = new FormattedText(
+                "已锁定（只读）",
+                CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight,
+                _regular,
+                Math.Max(11, _fontSize - 2),
+                Brush(0xFFFFC857),
+                VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            double width = text.Width + 18;
+            double x = Math.Max(PadX, ActualWidth - width - 14);
+            dc.DrawRoundedRectangle(
+                Brush(0xDD1A2029), LinePen(0x66F0B429), new Rect(x, PadY + 2, width, text.Height + 8), 6, 6);
+            dc.DrawText(text, new Point(x + 9, PadY + 6));
+        }
+        dc.Pop();
     }
 
     private void DrawWaitingHint(DrawingContext dc)
@@ -162,38 +209,47 @@ public sealed partial class TerminalView
             SnapY(Math.Max(PadY, (ActualHeight - ft.Height) / 2))));
     }
 
-    private long ComputeRowHash(TerminalLine line, int lineIndex, int row, int rows, int cols, ScreenBuffer buffer)
+    private long ComputeRowHash(RenderSnapshot snapshot, TerminalLine line, int lineIndex, int row)
     {
         var hash = new HashCode();
         hash.Add(lineIndex);
         hash.Add(row);
-        hash.Add(rows);
-        hash.Add(cols);
+        hash.Add(snapshot.Rows);
+        hash.Add(snapshot.Cols);
         hash.Add(_cellW);
         hash.Add(_cellH);
         hash.Add(_fontSize);
-        hash.Add(_searchVersion);
-        hash.Add(_matchIndex);
         // Highlight rules are drawn inside the cached row, so a rule edit must
         // invalidate the cache even when the row text itself is unchanged.
         hash.Add(_session?.Automation.Version ?? 0);
-        hash.Add(_hasSelection);
-        if (_hasSelection)
+        // Selection and search hits only invalidate the rows they touch: dragging
+        // the mouse used to rebuild every row on every move.
+        SelectionRange(out int selStartLine, out int selStartCol, out int selEndLine, out int selEndCol);
+        bool rowSelected = _hasSelection && lineIndex >= selStartLine && lineIndex <= selEndLine;
+        hash.Add(rowSelected);
+        if (rowSelected)
         {
-            hash.Add(_selAnchor.Line);
-            hash.Add(_selAnchor.Col);
-            hash.Add(_selEnd.Line);
-            hash.Add(_selEnd.Col);
+            hash.Add(lineIndex == selStartLine ? selStartCol : 0);
+            hash.Add(lineIndex == selEndLine ? selEndCol : snapshot.Cols);
+        }
+        if (_matchesByLine.TryGetValue(lineIndex, out var rowMatches))
+        {
+            foreach (int matchIndex in rowMatches)
+            {
+                hash.Add(matchIndex);
+                if (matchIndex == _matchIndex) hash.Add(1);
+            }
         }
         hash.Add(IsFocused);
         hash.Add(line.Wrapped);
 
-        bool cursorLine = IsFocused && buffer.CursorVisible && _scrollOffset == 0 && lineIndex == buffer.CursorAbsoluteLine;
+        bool cursorLine = IsFocused && snapshot.CursorVisible && _scrollOffset == 0 &&
+                          lineIndex == snapshot.CursorAbsoluteLine;
         if (cursorLine)
         {
             hash.Add(_cursorOn);
-            hash.Add(buffer.CursorCol);
-            hash.Add(buffer.CursorStyle);
+            hash.Add(snapshot.CursorCol);
+            hash.Add(snapshot.CursorStyle);
         }
 
         foreach (var cell in line.Cells)
@@ -215,11 +271,12 @@ public sealed partial class TerminalView
         return Math.Max(0, _session.Buffer.TotalDisplayLines - (int)VisibleRows);
     }
 
-    private void DrawLine(DrawingContext dc, TerminalLine line, int lineIndex, double y, int cols, ScreenBuffer buffer)
+    private void DrawLine(DrawingContext dc, RenderSnapshot snapshot, TerminalLine line, int lineIndex, double y)
     {
         var palette = Palette;
-        int cursorLine = buffer.CursorAbsoluteLine;
-        bool showCursor = IsFocused && buffer.CursorVisible && _cursorOn && _scrollOffset == 0 && lineIndex == cursorLine;
+        int cols = snapshot.Cols;
+        int cursorLine = snapshot.CursorAbsoluteLine;
+        bool showCursor = IsFocused && snapshot.CursorVisible && _cursorOn && _scrollOffset == 0 && lineIndex == cursorLine;
 
         SelectionRange(out int selStartLine, out int selStartCol, out int selEndLine, out int selEndCol);
 
@@ -275,9 +332,9 @@ public sealed partial class TerminalView
         }
 
         // text runs
-        if (showCursor && buffer.CursorStyle == 0)
+        if (showCursor && snapshot.CursorStyle == 0)
         {
-            dc.DrawRectangle(Brush(palette.Cursor), null, new Rect(PadX + buffer.CursorCol * _cellW, y, _cellW, _cellH));
+            dc.DrawRectangle(Brush(palette.Cursor), null, new Rect(PadX + snapshot.CursorCol * _cellW, y, _cellW, _cellH));
         }
 
         c = 0;
@@ -290,7 +347,7 @@ public sealed partial class TerminalView
                 continue;
             }
 
-            bool cursorCell = showCursor && c == buffer.CursorCol;
+            bool cursorCell = showCursor && c == snapshot.CursorCol;
             var (fg, cellBg) = ResolveColors(first, cursorCell, palette);
 
             if (IsWide(first))
@@ -314,7 +371,7 @@ public sealed partial class TerminalView
             {
                 var cell = GetCell(line, c);
                 if (cell.Flags.HasFlag(CellFlags.WideTail) || IsWide(cell) || cell.Combining is not null) break;
-                var (cf, cb) = ResolveColors(cell, showCursor && c == buffer.CursorCol, palette);
+                var (cf, cb) = ResolveColors(cell, showCursor && c == snapshot.CursorCol, palette);
                 if (cf != runFg || cb != cellBg) break;
                 if ((cell.Flags & ~(CellFlags.Bold | CellFlags.Dim | CellFlags.Italic | CellFlags.Underline | CellFlags.Strike | CellFlags.Reverse)) != (runFlags & ~(CellFlags.Bold | CellFlags.Dim | CellFlags.Italic | CellFlags.Underline | CellFlags.Strike | CellFlags.Reverse))) break;
                 sb.Append(RuneText(cell));
@@ -350,10 +407,10 @@ public sealed partial class TerminalView
             }
         }
 
-        if (showCursor && buffer.CursorStyle != 0)
+        if (showCursor && snapshot.CursorStyle != 0)
         {
-            double cx = PadX + buffer.CursorCol * _cellW;
-            if (buffer.CursorStyle == 1)
+            double cx = PadX + snapshot.CursorCol * _cellW;
+            if (snapshot.CursorStyle == 1)
             {
                 dc.DrawRectangle(Brush(palette.Cursor), null, new Rect(cx, y + _cellH - 2, _cellW, 2));
             }
