@@ -719,6 +719,8 @@ public partial class MainWindow : Window
         public Button CloseButton { get; set; } = null!;
         public bool Connecting { get; set; }
         public bool AutoVendor { get; set; }
+        /// <summary>Vendor detected for this connection; never written back to the stored profile.</summary>
+        public VendorProfile? DetectedVendor { get; set; }
         public bool Locked { get; set; }
         public List<string> CommandHistory { get; } = new();
         public int CommandHistoryIndex = -1;

@@ -87,23 +87,18 @@ public partial class MainWindow
             };
             session.VendorDetected += vendor =>
             {
-                tab.Profile.VendorId = vendor.Id;
-                tab.Profile.AutoPaging = !string.IsNullOrWhiteSpace(vendor.PagingCommand);
-                if (tab.AutoVendor)
-                {
-                    tab.Profile.QuickCommands = vendor.QuickCommands.Select(q => q.Clone()).ToList();
-                }
-                if (string.Equals(session.Profile.Encoding, vendor.Encoding, StringComparison.OrdinalIgnoreCase))
-                {
-                    tab.Profile.Encoding = vendor.Encoding;
-                }
+                // Detection is runtime state: writing it into the stored profile
+                // replaced the user's quick commands and turned an "auto" session
+                // into a fixed vendor on the next save.
+                tab.DetectedVendor = vendor;
 
                 UpdateTabVisual(tab);
                 if (ReferenceEquals(_active, tab))
                 {
                     UpdateToolbar();
                     ActiveSubtitle.Text = BuildSubtitle(tab);
-                    EncodingText.Text = tab.Profile.Encoding.ToUpperInvariant();
+                    // The live session may have switched encoding on detection.
+                    EncodingText.Text = session.Profile.Encoding.ToUpperInvariant();
                     SetStatus($"已识别厂商：{vendor.DisplayName}");
                 }
             };
@@ -325,7 +320,7 @@ public partial class MainWindow
     private static string BuildSubtitle(TabEntry tab)
     {
         var s = tab.Profile.Serial;
-        var vendor = VendorCatalog.Find(tab.Profile.VendorId);
+        var vendor = VendorCatalog.Find(tab.DetectedVendor?.Id ?? tab.Profile.VendorId);
         var vendorName = vendor.Id == "auto" ? "自动" : vendor.Name;
         var state = tab.Session.IsConnected
             ? "已连接"
