@@ -1,3 +1,4 @@
+using System.Text;
 using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
@@ -75,6 +76,7 @@ public partial class SessionEditorView : UserControl
         UpdateTransportFields();
         Loaded += (_, _) =>
         {
+            _initialFormState = CaptureFormState();
             if (isNew)
             {
                 NameBox.Focus();
@@ -85,6 +87,72 @@ public partial class SessionEditorView : UserControl
 
     public event Action<SessionProfile>? Saved;
     public event Action? Cancelled;
+
+    private string? _initialFormState;
+
+    /// <summary>
+    /// Snapshot of every editable value, used only to tell whether Cancel/Esc
+    /// would throw away work. It deliberately does not validate anything.
+    /// </summary>
+    private string CaptureFormState()
+    {
+        var state = new StringBuilder();
+        void Add(object? value) => state.Append(value?.ToString()).Append('\u001f');
+
+        Add(NameBox.Text);
+        Add(GroupBox.Text);
+        Add((VendorBox.SelectedItem as VendorProfile)?.Id);
+        Add(TransportBox.SelectedIndex);
+        Add(PortBox.SelectedIndex);
+        Add(PipeNameBox.Text);
+        Add(BaudBox.Text);
+        Add(DataBitsBox.SelectedIndex);
+        Add(ParityBox.SelectedIndex);
+        Add(StopBitsBox.SelectedIndex);
+        Add(FlowBox.SelectedIndex);
+        Add(EncodingBox.SelectedIndex);
+        Add(FontSizeBox.Text);
+        Add(ColumnsBox.SelectedIndex);
+        Add(PasteDelayBox.Text);
+        Add(BreakDurationBox.Text);
+        Add(SendCharDelayBox.Text);
+        Add(EchoTimeoutBox.Text);
+        Add(WaitEchoCheck.IsChecked);
+        Add(AutoReconnectCheck.IsChecked);
+        Add(RawLogCheck.IsChecked);
+        Add(AutoLogCheck.IsChecked);
+        Add(AutoPagingCheck.IsChecked);
+        Add(ConfirmPasteCheck.IsChecked);
+        Add(InitCommandsBox.Text);
+        Add(LogDirBox.Text);
+        foreach (var command in _commands)
+        {
+            Add(command.Name);
+            Add(command.Command);
+            Add(command.Confirm);
+        }
+        return state.ToString();
+    }
+
+    /// <summary>Esc/Cancel asks before discarding an edited form.</summary>
+    private void CancelEditing()
+    {
+        bool dirty = _initialFormState is not null &&
+                     !string.Equals(_initialFormState, CaptureFormState(), StringComparison.Ordinal);
+        if (dirty)
+        {
+            var owner = Window.GetWindow(this);
+            var result = MessageBox.Show(
+                owner,
+                "放弃未保存的修改？",
+                "Lumen Terminal",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question,
+                MessageBoxResult.No);
+            if (result != MessageBoxResult.Yes) return;
+        }
+        Cancelled?.Invoke();
+    }
 
     private void LoadPorts(string preferredPort)
     {
@@ -345,13 +413,13 @@ public partial class SessionEditorView : UserControl
         Saved?.Invoke(updated);
     }
 
-    private void Cancel_Click(object sender, RoutedEventArgs e) => Cancelled?.Invoke();
+    private void Cancel_Click(object sender, RoutedEventArgs e) => CancelEditing();
 
     private void Root_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
         {
-            Cancelled?.Invoke();
+            CancelEditing();
             e.Handled = true;
         }
         else if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
