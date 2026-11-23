@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Lumen.Models;
@@ -289,29 +288,30 @@ internal sealed class Win32SerialPort : IDisposable
         }
     }
 
-    public void Write(ReadOnlySpan<byte> data)
+    public unsafe void Write(ReadOnlySpan<byte> data)
     {
         if (data.Length == 0) return;
-        byte[] bytes = ArrayPool<byte>.Shared.Rent(data.Length);
-        data.CopyTo(bytes);
-        try
-        {
-            lock (_writeLock)
-            {
-                IntPtr handle;
-                lock (_stateLock) handle = _handle;
-                if (handle == InvalidHandleValue || handle == IntPtr.Zero)
-                {
-                    throw new SerialException("串口未打开。");
-                }
 
+        lock (_writeLock)
+        {
+            IntPtr handle;
+            lock (_stateLock) handle = _handle;
+            if (handle == InvalidHandleValue || handle == IntPtr.Zero)
+            {
+                throw new SerialException("串口未打开。");
+            }
+
+            // Pin the caller's span: the previous version rented and copied into
+            // an ArrayPool buffer and then allocated a new array on every partial
+            // write.
+            fixed (byte* start = data)
+            {
                 int length = data.Length;
                 int offset = 0;
                 while (offset < length)
                 {
                     int remaining = length - offset;
-                    byte[] chunk = offset == 0 ? bytes : bytes[offset..length];
-                    if (!WriteFile(handle, chunk, (uint)remaining, out uint written, IntPtr.Zero))
+                    if (!WriteFile(handle, start + offset, (uint)remaining, out uint written, IntPtr.Zero))
                     {
                         int err = Marshal.GetLastWin32Error();
                         throw new SerialException(FriendlyError("串口写入", err), new Win32Exception(err));
@@ -323,10 +323,6 @@ internal sealed class Win32SerialPort : IDisposable
                     offset += (int)written;
                 }
             }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(bytes);
         }
     }
 
@@ -541,7 +537,7 @@ internal sealed class Win32SerialPort : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool WriteFile(IntPtr hFile, byte[] lpBuffer, uint nNumberOfBytesToWrite, out uint lpNumberOfBytesWritten, IntPtr lpOverlapped);
+    private static extern unsafe bool WriteFile(IntPtr hFile, byte* lpBuffer, uint nNumberOfBytesToWrite, out uint lpNumberOfBytesWritten, IntPtr lpOverlapped);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

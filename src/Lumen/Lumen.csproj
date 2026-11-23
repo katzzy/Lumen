@@ -6,6 +6,8 @@
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Win32SerialPort writes a pinned span directly to WriteFile. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>Lumen</AssemblyName>
     <RootNamespace>Lumen</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
