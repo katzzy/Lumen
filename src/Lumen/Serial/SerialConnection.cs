@@ -8,14 +8,18 @@ public sealed class SerialConnection : ITerminalTransport
     private readonly SerialConfig _config;
     private volatile bool _autoReconnect;
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _openLock = new(1, 1);
     private Win32SerialPort? _port;
     private volatile bool _disposed;
     private volatile bool _isOpen;
     private volatile bool _reconnecting;
-    private volatile bool _immediateRetry;
+    private TaskCompletionSource<bool> _retryWake = NewWakeSource();
     private int _retryVersion;
     private long _bytesReceived;
     private long _bytesSent;
+
+    private static TaskCompletionSource<bool> NewWakeSource() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public SerialConnection(SerialConfig config, bool autoReconnect = false)
     {
@@ -39,45 +43,56 @@ public sealed class SerialConnection : ITerminalTransport
     public async Task OpenAsync()
     {
         ThrowIfDisposed();
-        if (IsOpen) return;
 
-        var port = CreatePort();
+        // Two concurrent opens used to race on the same COM handle.
+        await _openLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            await Task.Run(() => port.Open(_config)).ConfigureAwait(false);
-        }
-        catch
-        {
-            ReleasePort(port);
-            if (_autoReconnect) StartReconnectLoop();
-            throw;
-        }
+            ThrowIfDisposed();
+            if (IsOpen) return;
 
-        bool accepted;
-        Win32SerialPort? replaced;
-        lock (_gate)
-        {
-            accepted = !_disposed;
-            replaced = _port;
-            if (accepted)
+            var port = CreatePort();
+            try
             {
-                // A manual open supersedes any reconnect generation in flight.
-                _retryVersion++;
-                _reconnecting = false;
-                _port = port;
-                _isOpen = port.IsOpen;
+                await Task.Run(() => port.Open(_config)).ConfigureAwait(false);
             }
-        }
+            catch
+            {
+                ReleasePort(port);
+                if (_autoReconnect) StartReconnectLoop();
+                throw;
+            }
 
-        if (!accepted)
+            bool accepted;
+            Win32SerialPort? replaced;
+            lock (_gate)
+            {
+                accepted = !_disposed;
+                replaced = _port;
+                if (accepted)
+                {
+                    // A manual open supersedes any reconnect generation in flight.
+                    _retryVersion++;
+                    _reconnecting = false;
+                    _port = port;
+                    _isOpen = port.IsOpen;
+                }
+            }
+
+            if (!accepted)
+            {
+                ReleasePort(port);
+                return;
+            }
+
+            // A port left behind by a fault is released here instead of leaking a
+            // handle that keeps the COM port busy (CreateFile then fails with 5).
+            if (replaced is not null && !ReferenceEquals(replaced, port)) ReleasePort(replaced);
+        }
+        finally
         {
-            ReleasePort(port);
-            return;
+            _openLock.Release();
         }
-
-        // A port left behind by a fault is released here instead of leaking a
-        // handle that keeps the COM port busy (CreateFile then fails with 5).
-        if (replaced is not null && !ReferenceEquals(replaced, port)) ReleasePort(replaced);
     }
 
     public void Write(ReadOnlySpan<byte> data)
@@ -161,7 +176,6 @@ public sealed class SerialConnection : ITerminalTransport
         {
             _retryVersion++;
             _reconnecting = false;
-            _immediateRetry = false;
         }
     }
 
@@ -172,7 +186,7 @@ public sealed class SerialConnection : ITerminalTransport
     public void NotifyDevicesChanged()
     {
         if (_disposed || !_autoReconnect) return;
-        if (_reconnecting) _immediateRetry = true;
+        if (_reconnecting) _retryWake.TrySetResult(true);
     }
 
     private Win32SerialPort? CurrentPort()
@@ -353,14 +367,27 @@ public sealed class SerialConnection : ITerminalTransport
 
     private async Task DelayBeforeRetryAsync(int attempt)
     {
-        int delay = RetryDelayMs(attempt);
-        int waited = 0;
-        while (waited < delay && !_disposed && !_immediateRetry)
+        // Wait for the backoff or for a device-change wake-up, whichever comes
+        // first, instead of polling every 50 ms.
+        TaskCompletionSource<bool> wake;
+        lock (_gate)
         {
-            await Task.Delay(50).ConfigureAwait(false);
-            waited += 50;
+            if (_retryWake.Task.IsCompleted) _retryWake = NewWakeSource();
+            wake = _retryWake;
         }
-        _immediateRetry = false;
+
+        using var delayCts = new CancellationTokenSource();
+        var delay = Task.Delay(RetryDelayMs(attempt), delayCts.Token);
+        var completed = await Task.WhenAny(delay, wake.Task).ConfigureAwait(false);
+        delayCts.Cancel();
+        if (completed == wake.Task)
+        {
+            // Consume the wake-up so the next backoff waits normally.
+            lock (_gate)
+            {
+                if (ReferenceEquals(_retryWake, wake)) _retryWake = NewWakeSource();
+            }
+        }
     }
 
     private void ThrowIfDisposed()
@@ -380,6 +407,17 @@ public sealed class SerialConnection : ITerminalTransport
             _reconnecting = false;
             port = _port;
             _port = null;
+        }
+
+        // Stop an in-flight backoff immediately.
+        _retryWake.TrySetResult(true);
+
+        // Releasing the port joins its read thread (up to 800 ms); a UI caller
+        // must not block on that.
+        if (port is not null && SynchronizationContext.Current is not null)
+        {
+            _ = Task.Run(() => ReleasePort(port));
+            return;
         }
         ReleasePort(port);
     }

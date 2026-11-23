@@ -238,6 +238,59 @@ Check("pipe normalize extended prefix", NamedPipeTransport.NormalizePipeName(@"\
     NamedPipeTransport.NormalizePipeName(@"\\?\pipe\com_3"));
 Check("pipe normalize scheme prefix", NamedPipeTransport.NormalizePipeName("pipe:com_2") == "com_2");
 
+// A transport that was disposed or closed must not pretend the write succeeded.
+{
+    var disposedPipe = new NamedPipeTransport("lumen-test-disposed");
+    disposedPipe.Dispose();
+    bool pipeWriteThrew = false;
+    try
+    {
+        disposedPipe.Write(new byte[] { 1 });
+    }
+    catch (Exception ex) when (ex is ObjectDisposedException or IOException)
+    {
+        pipeWriteThrew = true;
+    }
+    Check("disposed pipe write throws", pipeWriteThrew);
+
+    bool pipeOpenThrew = false;
+    try
+    {
+        disposedPipe.OpenAsync().GetAwaiter().GetResult();
+    }
+    catch (ObjectDisposedException)
+    {
+        pipeOpenThrew = true;
+    }
+    Check("disposed pipe open throws", pipeOpenThrew);
+
+    var disposedDemo = new DemoTransport();
+    disposedDemo.Dispose();
+    bool demoWriteThrew = false;
+    try
+    {
+        disposedDemo.Write(new byte[] { 0x41 });
+    }
+    catch (SerialException)
+    {
+        demoWriteThrew = true;
+    }
+    Check("disposed demo transport rejects writes", demoWriteThrew);
+
+    bool demoOpenThrew = false;
+    try
+    {
+        disposedDemo.OpenAsync().GetAwaiter().GetResult();
+    }
+    catch (ObjectDisposedException)
+    {
+        demoOpenThrew = true;
+    }
+    Check("disposed demo transport rejects open", demoOpenThrew);
+}
+
+Check("port enumeration does not throw", SerialPortEnumerator.GetPorts() is not null);
+
 // A write on a closed serial port must report the loss instead of dropping bytes.
 using (var closedSerial = new SerialConnection(new SerialConfig { PortName = "COM77" }))
 {

@@ -14,13 +14,20 @@ public sealed class NamedPipeTransport : ITerminalTransport
     internal const string UncPipePrefix = @"\\?\pipe\";
     internal const string SchemePrefix = "pipe:";
 
+    private const int ConnectTimeoutMs = 5000;
+    private const int DisposeWaitMs = 500;
+
     private readonly string _pipeName;
+    private readonly object _gate = new();
+    private readonly object _writeLock = new();
+    private readonly SemaphoreSlim _openLock = new(1, 1);
     private NamedPipeClientStream? _stream;
     private CancellationTokenSource? _readCts;
     private Task? _readTask;
-    private readonly object _writeLock = new();
     private volatile bool _isOpen;
     private volatile bool _disposed;
+    private bool _disconnectRaised;
+    private int _readThreadId;
     private long _bytesReceived;
     private long _bytesSent;
 
@@ -62,42 +69,63 @@ public sealed class NamedPipeTransport : ITerminalTransport
 
     public async Task OpenAsync()
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(NamedPipeTransport));
-        if (string.IsNullOrWhiteSpace(_pipeName))
-            throw new IOException("命名管道名称不能为空。");
-        if (_isOpen) return;
-
-        var stream = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        ThrowIfDisposed();
+        // Concurrent opens used to overwrite each other's stream and read loop.
+        await _openLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            await Task.Run(() => stream.Connect(5000)).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            stream.Dispose();
-            throw new IOException($"连接命名管道 {_pipeName} 超时，请确认服务端已启动。");
-        }
-        catch
-        {
-            stream.Dispose();
-            throw;
-        }
+            ThrowIfDisposed();
+            if (_isOpen) return;
+            if (string.IsNullOrWhiteSpace(_pipeName))
+                throw new IOException("命名管道名称不能为空。");
 
-        if (_disposed)
-        {
-            stream.Dispose();
-            return;
-        }
+            ReleaseConnection();
 
-        _stream = stream;
-        _isOpen = true;
-        _readCts = new CancellationTokenSource();
-        var token = _readCts.Token;
-        _readTask = Task.Run(() => ReadLoopAsync(stream, token));
+            var stream = new NamedPipeClientStream(
+                ".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            try
+            {
+                await Task.Run(() => stream.Connect(ConnectTimeoutMs)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                stream.Dispose();
+                throw new IOException($"连接命名管道 {_pipeName} 超时，请确认服务端已启动。");
+            }
+            catch
+            {
+                stream.Dispose();
+                throw;
+            }
+
+            var cts = new CancellationTokenSource();
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    cts.Dispose();
+                    stream.Dispose();
+                    throw new ObjectDisposedException(nameof(NamedPipeTransport));
+                }
+
+                _stream = stream;
+                _readCts = cts;
+                _disconnectRaised = false;
+                _isOpen = true;
+            }
+
+            _readTask = Task.Run(() => ReadLoopAsync(stream, cts));
+        }
+        finally
+        {
+            _openLock.Release();
+        }
     }
 
-    private async Task ReadLoopAsync(NamedPipeClientStream stream, CancellationToken token)
+    private async Task ReadLoopAsync(NamedPipeClientStream stream, CancellationTokenSource cts)
     {
+        _readThreadId = Environment.CurrentManagedThreadId;
+        var token = cts.Token;
         var buffer = new byte[8192];
         try
         {
@@ -131,15 +159,37 @@ public sealed class NamedPipeTransport : ITerminalTransport
         }
         finally
         {
-            _isOpen = false;
+            // Forget this connection's objects so a later Open starts clean instead
+            // of overwriting state that still points at a dead stream.
+            lock (_gate)
+            {
+                _isOpen = false;
+                if (ReferenceEquals(_stream, stream)) _stream = null;
+                if (ReferenceEquals(_readCts, cts)) _readCts = null;
+            }
+
+            try
+            {
+                stream.Dispose();
+            }
+            catch
+            {
+                // ignore
+            }
+            cts.Dispose();
         }
     }
 
     public void Write(ReadOnlySpan<byte> data)
     {
-        if (_disposed || !_isOpen || data.Length == 0) return;
+        if (_disposed) throw new ObjectDisposedException(nameof(NamedPipeTransport));
+        if (data.Length == 0) return;
+
         var stream = _stream;
-        if (stream is null) return;
+        if (!_isOpen || stream is null)
+        {
+            throw new IOException("命名管道未连接，无法发送数据。");
+        }
 
         lock (_writeLock)
         {
@@ -151,6 +201,7 @@ public sealed class NamedPipeTransport : ITerminalTransport
             catch (Exception ex)
             {
                 RaiseDisconnected(ex.Message);
+                throw new IOException(ex.Message, ex);
             }
         }
     }
@@ -167,9 +218,46 @@ public sealed class NamedPipeTransport : ITerminalTransport
 
     private void RaiseDisconnected(string message)
     {
-        if (_disposed) return;
-        _isOpen = false;
-        Disconnected?.Invoke(message);
+        // The read loop and Write can both notice the same failure; report it once.
+        lock (_gate)
+        {
+            if (_disposed || _disconnectRaised) return;
+            _disconnectRaised = true;
+            _isOpen = false;
+        }
+
+        try
+        {
+            Disconnected?.Invoke(message);
+        }
+        catch (Exception ex)
+        {
+            App.LogError("pipe disconnect handler", ex);
+        }
+    }
+
+    private void ReleaseConnection()
+    {
+        NamedPipeClientStream? stream;
+        lock (_gate)
+        {
+            stream = _stream;
+            _stream = null;
+        }
+
+        try
+        {
+            stream?.Dispose();
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(NamedPipeTransport));
     }
 
     public void Dispose()
@@ -178,8 +266,19 @@ public sealed class NamedPipeTransport : ITerminalTransport
         _disposed = true;
         _isOpen = false;
 
-        var cts = _readCts;
-        _readCts = null;
+        NamedPipeClientStream? stream;
+        CancellationTokenSource? cts;
+        Task? readTask;
+        lock (_gate)
+        {
+            stream = _stream;
+            _stream = null;
+            cts = _readCts;
+            _readCts = null;
+            readTask = _readTask;
+            _readTask = null;
+        }
+
         try
         {
             cts?.Cancel();
@@ -189,8 +288,6 @@ public sealed class NamedPipeTransport : ITerminalTransport
             // ignore
         }
 
-        var stream = _stream;
-        _stream = null;
         try
         {
             stream?.Dispose();
@@ -200,16 +297,20 @@ public sealed class NamedPipeTransport : ITerminalTransport
             // ignore
         }
 
-        try
+        // Waiting from the read thread itself would deadlock on its own exit.
+        if (readTask is not null && Environment.CurrentManagedThreadId != _readThreadId)
         {
-            _readTask?.Wait(500);
+            try
+            {
+                readTask.Wait(DisposeWaitMs);
+            }
+            catch
+            {
+                // ignore
+            }
         }
-        catch
-        {
-            // ignore
-        }
+
         cts?.Dispose();
-        _readTask = null;
     }
 }
 

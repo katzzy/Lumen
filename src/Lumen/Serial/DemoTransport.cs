@@ -1,4 +1,5 @@
 using System.Text;
+using Lumen.Models;
 using Lumen.Terminal;
 
 namespace Lumen.Serial;
@@ -7,9 +8,10 @@ public sealed class DemoTransport : ITerminalTransport
 {
     private readonly StringBuilder _input = new();
     private bool _privileged = true;
-    private bool _disposed;
+    private volatile bool _disposed;
     private bool _escapeSequence;
     private int _bytesSent;
+    private CancellationTokenSource? _scriptCts;
 
     public bool IsOpen { get; private set; }
     public bool IsReconnecting => false;
@@ -25,21 +27,55 @@ public sealed class DemoTransport : ITerminalTransport
 
     public async Task OpenAsync()
     {
+        if (_disposed) throw new ObjectDisposedException(nameof(DemoTransport));
+
         IsOpen = true;
-        await Task.Delay(120);
-        _ = RunScriptAsync();
+        await Task.Delay(120).ConfigureAwait(false);
+
+        var cts = new CancellationTokenSource();
+        _scriptCts = cts;
+        _ = RunScriptAsync(cts.Token);
     }
 
-    private async Task RunScriptAsync()
+    private async Task RunScriptAsync(CancellationToken token)
     {
-        Emit("Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M), Version 15.0(2)SE11, RELEASE SOFTWARE (fc3)\r\n");
-        Emit("Technical Support: http://www.cisco.com/techsupport\r\n");
-        Emit("Copyright (c) 1986-2017 by Cisco Systems, Inc.\r\n");
-        Emit("\r\n");
-        Emit("Press RETURN to get started.\r\n\r\n");
-        await Task.Delay(900);
-        Emit("show version\r\n");
-        await Task.Delay(320);
+        try
+        {
+            Emit("Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M), Version 15.0(2)SE11, RELEASE SOFTWARE (fc3)\r\n");
+            Emit("Technical Support: http://www.cisco.com/techsupport\r\n");
+            Emit("Copyright (c) 1986-2017 by Cisco Systems, Inc.\r\n");
+            Emit("\r\n");
+            Emit("Press RETURN to get started.\r\n\r\n");
+            await StepAsync(900, token).ConfigureAwait(false);
+
+            Emit("show version\r\n");
+            await StepAsync(320, token).ConfigureAwait(false);
+            EmitShowVersion();
+            await StepAsync(1400, token).ConfigureAwait(false);
+
+            Emit("show ip interface brief\r\n");
+            await StepAsync(300, token).ConfigureAwait(false);
+            EmitInterfacesBrief();
+        }
+        catch (OperationCanceledException)
+        {
+            // session closed or transport disposed
+        }
+        catch (Exception ex)
+        {
+            App.LogError("demo script", ex);
+        }
+    }
+
+    /// <summary>Delays between script steps, stopping as soon as the session goes away.</summary>
+    private async Task StepAsync(int delayMs, CancellationToken token)
+    {
+        await Task.Delay(delayMs, token).ConfigureAwait(false);
+        if (_disposed || !IsOpen) throw new OperationCanceledException();
+    }
+
+    private void EmitShowVersion()
+    {
         Emit("Switch Ports Model              SW Version            SW Image\r\n");
         Emit("------ ----- -----              ----------            ----------\r\n");
         Emit("*    1 24    WS-C2960-24TT-L     15.0(2)SE11           C2960-LANBASEK9-M\r\n");
@@ -50,9 +86,10 @@ public sealed class DemoTransport : ITerminalTransport
         Emit("\r\n");
         Emit("Configuration register is 0xF\r\n\r\n");
         Emit(Prompt);
-        await Task.Delay(1400);
-        Emit("show ip interface brief\r\n");
-        await Task.Delay(300);
+    }
+
+    private void EmitInterfacesBrief()
+    {
         Emit("Interface              IP-Address      OK? Method Status                Protocol\r\n");
         Emit("Vlan1                  10.10.10.2      YES NVRAM  up                    up      \r\n");
         Emit("FastEthernet0/1        unassigned      YES unset  up                    up      \r\n");
@@ -69,7 +106,7 @@ public sealed class DemoTransport : ITerminalTransport
 
     public void Write(ReadOnlySpan<byte> data)
     {
-        if (!IsOpen) return;
+        if (!IsOpen) throw new SerialException("演示会话未连接，无法发送数据。");
         foreach (byte b in data)
         {
             _bytesSent++;
@@ -132,10 +169,12 @@ public sealed class DemoTransport : ITerminalTransport
                 _privileged = false;
                 break;
             case "show version":
-                break;
+                EmitShowVersion();
+                return;
             case "show ip interface brief":
             case "show ip int brief":
-                break;
+                EmitInterfacesBrief();
+                return;
             case "show running-config":
             case "show run":
                 Emit("Building configuration...\r\n\r\n");
@@ -155,6 +194,7 @@ public sealed class DemoTransport : ITerminalTransport
                 break;
             case "terminal length 0":
             case "screen-length 0 temporary":
+                // Cisco prints nothing when paging is disabled.
                 break;
             case "?":
                 Emit("  show      Show running system information\r\n");
@@ -178,14 +218,25 @@ public sealed class DemoTransport : ITerminalTransport
         if (_disposed) return;
         var bytes = Encoding.UTF8.GetBytes(text);
         BytesReceived += bytes.Length;
-        DataReceived?.Invoke(bytes);
+        try
+        {
+            DataReceived?.Invoke(bytes);
+        }
+        catch (Exception ex)
+        {
+            // A subscriber must not tear down the demo script or the writer.
+            App.LogError("demo emit", ex);
+        }
     }
 
     public async Task SendBreakAsync(int durationMs)
     {
         _input.Clear();
-        Emit($"\r\n*** Break ({Math.Clamp(durationMs, 10, 5000)} ms) ***\r\n");
-        await Task.Delay(80);
+        Emit($"\r\n*** Break ({Math.Clamp(
+            durationMs,
+            SerialConfig.MinBreakDurationMs,
+            SerialConfig.MaxBreakDurationMs)} ms) ***\r\n");
+        await Task.Delay(80).ConfigureAwait(false);
         Emit(Prompt);
     }
 
@@ -201,5 +252,15 @@ public sealed class DemoTransport : ITerminalTransport
     {
         _disposed = true;
         IsOpen = false;
+        try
+        {
+            _scriptCts?.Cancel();
+        }
+        catch
+        {
+            // ignore
+        }
+        _scriptCts?.Dispose();
+        _scriptCts = null;
     }
 }

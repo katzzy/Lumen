@@ -27,9 +27,13 @@ public sealed record SerialPortInfo(string PortName, string DisplayName, string 
 public static partial class SerialPortEnumerator
 {
     private static readonly Guid PortsClassGuid = new("4d36e978-e325-11ce-bfc1-08002be10318");
+    private static readonly IntPtr InvalidHandleValue = new(-1);
     private const uint DigcfPresent = 0x00000002;
     private const uint SpdrpDeviceDesc = 0x00000000;
     private const uint SpdrpFriendlyName = 0x0000000C;
+    private const int ErrorInsufficientBuffer = 122;
+    private const int InitialPropertyBuffer = 1024;
+    private const int MaxPropertyBuffer = 64 * 1024;
 
     public static List<SerialPortInfo> GetPorts()
     {
@@ -39,7 +43,7 @@ public static partial class SerialPortEnumerator
         {
             var classGuid = PortsClassGuid;
             var handle = SetupDiGetClassDevs(ref classGuid, null, IntPtr.Zero, DigcfPresent);
-            if (handle != new IntPtr(-1))
+            if (handle != InvalidHandleValue)
             {
                 try
                 {
@@ -65,9 +69,10 @@ public static partial class SerialPortEnumerator
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
             // fall through to registry
+            App.LogError("port enumeration", ex);
         }
 
         try
@@ -87,9 +92,9 @@ public static partial class SerialPortEnumerator
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // ignore
+            App.LogError("port registry enumeration", ex);
         }
 
         return result.Values
@@ -106,13 +111,22 @@ public static partial class SerialPortEnumerator
 
     private static string? GetProperty(IntPtr handle, ref SpDevInfoData data, uint property)
     {
-        var buffer = new byte[1024];
-        if (SetupDiGetDeviceRegistryProperty(handle, ref data, property, out _, buffer, (uint)buffer.Length, out uint required))
+        var buffer = new byte[InitialPropertyBuffer];
+        while (true)
         {
-            int length = (int)Math.Min(required, (uint)buffer.Length);
-            return Encoding.Unicode.GetString(buffer, 0, length).TrimEnd('\0');
+            if (SetupDiGetDeviceRegistryProperty(
+                    handle, ref data, property, out _, buffer, (uint)buffer.Length, out uint required))
+            {
+                int length = (int)Math.Min(required, (uint)buffer.Length);
+                return Encoding.Unicode.GetString(buffer, 0, length).TrimEnd('\0');
+            }
+
+            // A device description longer than the fixed buffer used to be dropped
+            // silently, leaving the registry fallback name as the only label.
+            if (Marshal.GetLastWin32Error() != ErrorInsufficientBuffer) return null;
+            if (required <= buffer.Length || required > MaxPropertyBuffer) return null;
+            buffer = new byte[required];
         }
-        return null;
     }
 
     [GeneratedRegex(@"\bCOM\d+\b", RegexOptions.IgnoreCase)]
