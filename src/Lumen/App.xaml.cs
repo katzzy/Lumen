@@ -17,6 +17,29 @@ public partial class App : Application
     public static AppSettings Settings { get; private set; } = new();
     public static SessionStore Store { get; private set; } = new();
 
+    /// <summary>
+    /// Product version taken from the assembly (the csproj Version is the single
+    /// source), so the window and settings labels cannot drift from the build.
+    /// </summary>
+    public static string VersionText { get; } = ResolveVersion();
+
+    private static string ResolveVersion()
+    {
+        var assembly = typeof(App).Assembly;
+        var informational = assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(informational))
+        {
+            int plus = informational.IndexOf('+');
+            return plus > 0 ? informational[..plus] : informational;
+        }
+
+        var version = assembly.GetName().Version;
+        return version is null ? "" : $"{version.Major}.{version.Minor}.{version.Build}";
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);

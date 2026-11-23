@@ -8,7 +8,8 @@ public sealed class AppSettings
     public const int MaxFontSize = 40;
     public const int MinScrollbackLines = 1000;
     public const int MaxScrollbackLines = 100000;
-    public const string DefaultFontFamily = "Consolas";
+    /// <summary>Default terminal font; the settings dialog and the view use this value too.</summary>
+    public const string DefaultFontFamily = "Cascadia Mono";
 
     /// <summary>Version of the on-disk shape these settings were written with.</summary>
     public int SchemaVersion { get; set; } = Services.JsonDefaults.CurrentSchemaVersion;

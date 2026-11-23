@@ -16,10 +16,18 @@ public partial class SettingsView : UserControl
         InitializeComponent();
         _settings = settings;
 
-        FontFamilyBox.ItemsSource = new[] { "Cascadia Mono", "Cascadia Code", "Consolas", "Sarasa Mono SC" };
-        FontFamilyBox.SelectedItem = FontFamilyBox.Items.Contains(settings.FontFamily)
+        // Keep a font that came from settings.json even when it is not in the
+        // short list, so saving the dialog cannot silently change it.
+        var fonts = new List<string> { "Cascadia Mono", "Cascadia Code", "Consolas", "Sarasa Mono SC" };
+        if (!string.IsNullOrWhiteSpace(settings.FontFamily) &&
+            !fonts.Contains(settings.FontFamily, StringComparer.OrdinalIgnoreCase))
+        {
+            fonts.Insert(0, settings.FontFamily);
+        }
+        FontFamilyBox.ItemsSource = fonts;
+        FontFamilyBox.SelectedItem = fonts.Contains(settings.FontFamily, StringComparer.OrdinalIgnoreCase)
             ? settings.FontFamily
-            : "Cascadia Mono";
+            : AppSettings.DefaultFontFamily;
         FontSizeBox.Text = settings.FontSize.ToString("0.#");
         ScrollbackBox.Text = settings.ScrollbackLines.ToString();
         PasteDelayBox.Text = settings.DefaultPasteDelayMs.ToString();
@@ -30,6 +38,7 @@ public partial class SettingsView : UserControl
         AutoReconnectCheck.IsChecked = settings.AutoReconnect;
         ConfirmPasteCheck.IsChecked = settings.ConfirmDangerousPaste;
         DataPathText.Text = AppPaths.DataDirectory;
+        AboutText.Text = $"Lumen {App.VersionText} · 为网络运维打造的串口控制台";
     }
 
     public event Action<AppSettings>? Saved;
@@ -37,7 +46,7 @@ public partial class SettingsView : UserControl
 
     private void Defaults_Click(object sender, RoutedEventArgs e)
     {
-        FontFamilyBox.SelectedItem = "Cascadia Mono";
+        FontFamilyBox.SelectedItem = AppSettings.DefaultFontFamily;
         FontSizeBox.Text = "14";
         ScrollbackBox.Text = "10000";
         PasteDelayBox.Text = "100";
@@ -84,7 +93,7 @@ public partial class SettingsView : UserControl
 
         var updated = new AppSettings
         {
-            FontFamily = FontFamilyBox.SelectedItem?.ToString() ?? "Cascadia Mono",
+            FontFamily = FontFamilyBox.SelectedItem?.ToString() ?? AppSettings.DefaultFontFamily,
             FontSize = fontSize,
             ScrollbackLines = scrollback,
             LogRoot = LogRootBox.Text.Trim(),

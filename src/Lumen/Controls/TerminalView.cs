@@ -7,6 +7,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Automation.Peers;
 using System.Windows.Threading;
+using Lumen.Models;
 using Lumen.Terminal;
 
 namespace Lumen.Controls;
@@ -28,7 +29,7 @@ public sealed partial class TerminalView : FrameworkElement
 
     private TerminalSession? _session;
     private double _fontSize = 14;
-    private string _fontFamily = "Cascadia Mono";
+    private string _fontFamily = AppSettings.DefaultFontFamily;
     private double _cellW = 8;
     private double _cellH = 18;
     private double _baselineFromTop = 14;

@@ -363,7 +363,7 @@
                                         <TextBlock Text="设置" Margin="8,0,0,0" FontSize="12" />
                                     </StackPanel>
                                 </Button>
-                                <TextBlock Text="Lumen 1.4.1"
+                                <TextBlock x:Name="VersionLabel"
                                            HorizontalAlignment="Right"
                                            VerticalAlignment="Center"
                                            FontSize="10"

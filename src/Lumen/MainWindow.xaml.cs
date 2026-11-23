@@ -95,6 +95,7 @@ public partial class MainWindow : Window
         UpdateEmptyState();
         UpdateToolbar();
         UpdateToolbarDensity();
+        VersionLabel.Text = $"Lumen {App.VersionText}";
     }
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
