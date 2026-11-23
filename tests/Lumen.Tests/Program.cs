@@ -690,6 +690,139 @@ Check("deccolm 80", mouseBuffer.PreferredColumns == 80, mouseBuffer.PreferredCol
         colonBuffer.PenFg.ToString());
 }
 
+// A combining mark belongs to the cell that just received a base character.
+{
+    var adjacentBuffer = new ScreenBuffer(4, 2);
+    adjacentBuffer.Print('a');
+    adjacentBuffer.Print('b');
+    adjacentBuffer.Print('c');
+    adjacentBuffer.Print('d'); // last column: pending wrap
+    adjacentBuffer.Print(0x301);
+    Check("combining after last column",
+        adjacentBuffer.GetScreenLine(0).Cells[3].Combining is not null,
+        adjacentBuffer.GetScreenLine(0).Cells[3].Combining ?? "null");
+
+    var wideCombining = new ScreenBuffer(6, 2);
+    wideCombining.Print(0x4E2D); // 中 occupies two cells
+    wideCombining.Print(0x301);
+    Check("combining after wide glyph",
+        wideCombining.GetScreenLine(0).Cells[0].Combining is not null &&
+        wideCombining.GetScreenLine(0).Cells[1].Combining is null,
+        wideCombining.GetScreenLine(0).Cells[0].Combining ?? "null");
+}
+
+// Wide glyph pairs must never be left half-written by edits or erases.
+{
+    var wideOverwrite = new ScreenBuffer(6, 2);
+    wideOverwrite.Print(0x4E2D);
+    wideOverwrite.SetCursor(0, 0);
+    wideOverwrite.Print('x');
+    Check("narrow overwrite clears wide tail",
+        wideOverwrite.GetScreenLine(0).Cells[0].Rune == 'x' &&
+        (wideOverwrite.GetScreenLine(0).Cells[1].Flags & CellFlags.WideTail) == 0,
+        $"rune={wideOverwrite.GetScreenLine(0).Cells[0].Rune} flags={wideOverwrite.GetScreenLine(0).Cells[1].Flags}");
+
+    var wideDelete = new ScreenBuffer(6, 2);
+    wideDelete.Print('a');
+    wideDelete.Print(0x4E2D);
+    wideDelete.Print('b');
+    wideDelete.SetCursor(0, 1);
+    wideDelete.DeleteChars(1);
+    Check("delete keeps wide pairs consistent",
+        (wideDelete.GetScreenLine(0).Cells[1].Flags & CellFlags.WideTail) == 0,
+        wideDelete.GetScreenLine(0).Cells[1].Flags.ToString());
+}
+
+// Scroll counts are clamped to the scrolling region.
+{
+    var scrollBuffer = new ScreenBuffer(10, 5);
+    for (int i = 0; i < 5; i++) scrollBuffer.PrintString("line\r\n");
+    int before = scrollBuffer.ScrollbackCount;
+    scrollBuffer.ScrollUp(99999);
+    Check("scroll up clamped", scrollBuffer.ScrollbackCount - before <= 5,
+        $"{before} -> {scrollBuffer.ScrollbackCount}");
+}
+
+// Erasing a whole line must clear its wrapped flag.
+{
+    var wrapBuffer = new ScreenBuffer(10, 3);
+    wrapBuffer.PrintString("abcdefghij1234");
+    wrapBuffer.SetCursor(0, 0);
+    wrapBuffer.EraseInLine(2);
+    Check("full line erase clears wrapped", !wrapBuffer.GetScreenLine(0).Wrapped);
+}
+
+// Reflow must keep the cursor where the user was typing and drop wide padding.
+{
+    var promptSource = new List<TerminalLine> { Line("$ ", 10) };
+    var promptReflow = TerminalReflow.Reflow(promptSource, 20, cursorLine: 0, cursorColumn: 2);
+    Check("reflow keeps cursor after trailing space",
+        promptReflow.CursorLine == 0 && promptReflow.CursorColumn == 2,
+        $"{promptReflow.CursorLine}/{promptReflow.CursorColumn}");
+
+    var reflowSource = new List<TerminalLine>();
+    var paddedLine = new TerminalLine(5);
+    paddedLine.Cells[0] = new Cell { Rune = 0x4E2D, Flags = CellFlags.Wide };
+    paddedLine.Cells[1] = new Cell { Rune = 0, Flags = CellFlags.WideTail };
+    paddedLine.Cells[2] = new Cell { Rune = 0x6587, Flags = CellFlags.Wide };
+    paddedLine.Cells[3] = new Cell { Rune = 0, Flags = CellFlags.WideTail };
+    paddedLine.Cells[4] = new Cell { Rune = ' ', Flags = CellFlags.ReflowPadding };
+    paddedLine.Wrapped = true;
+    reflowSource.Add(paddedLine);
+    var wideNext = new TerminalLine(5);
+    wideNext.Cells[0] = new Cell { Rune = 0x5B57, Flags = CellFlags.Wide };
+    wideNext.Cells[1] = new Cell { Rune = 0, Flags = CellFlags.WideTail };
+    reflowSource.Add(wideNext);
+
+    var wideReflow = TerminalReflow.Reflow(reflowSource, 8, cursorLine: 1, cursorColumn: 2);
+    Check("reflow drops wide padding",
+        wideReflow.Lines[0].Cells[4].Rune == 0x5B57,
+        wideReflow.Lines[0].GetText());
+}
+
+// Key encoding follows xterm for modifiers and application-cursor mode.
+{
+    var keyBuffer = new ScreenBuffer(80, 24);
+    Check("ctrl+left sends modifier",
+        Encoding.ASCII.GetString(TerminalKeyEncoder.Encode(
+            System.Windows.Input.Key.Left, System.Windows.Input.ModifierKeys.Control, keyBuffer)!) == "\x1b[1;5D",
+        Encoding.ASCII.GetString(TerminalKeyEncoder.Encode(
+            System.Windows.Input.Key.Left, System.Windows.Input.ModifierKeys.Control, keyBuffer)!));
+
+    keyBuffer.AppCursorKeys = true;
+    Check("home honours app cursor keys",
+        Encoding.ASCII.GetString(TerminalKeyEncoder.Encode(
+            System.Windows.Input.Key.Home, System.Windows.Input.ModifierKeys.None, keyBuffer)!) == "\x1bOH");
+    keyBuffer.AppCursorKeys = false;
+
+    Check("alt+backspace sends esc del",
+        TerminalKeyEncoder.Encode(
+            System.Windows.Input.Key.Back, System.Windows.Input.ModifierKeys.Alt, keyBuffer)!
+            .SequenceEqual(new byte[] { 0x1B, 0x7F }));
+
+    Check("ctrl+slash sends unit separator",
+        TerminalKeyEncoder.Encode(
+            System.Windows.Input.Key.OemQuestion, System.Windows.Input.ModifierKeys.Control, keyBuffer)!
+            .SequenceEqual(new byte[] { 0x1F }));
+
+    Check("ctrl+alt keeps escape prefix",
+        TerminalKeyEncoder.Encode(
+            System.Windows.Input.Key.A,
+            System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Alt,
+            keyBuffer)!.SequenceEqual(new byte[] { 0x1B, 0x01 }));
+}
+
+// Encodings: gb18030 is its own code page and unknown names are rejected.
+Check("gb18030 uses its own code page", EncodingUtil.Resolve("gb18030").CodePage == 54936,
+    EncodingUtil.Resolve("gb18030").CodePage.ToString());
+Check("gbk resolves to 936", EncodingUtil.Resolve("gbk").CodePage == 936,
+    EncodingUtil.Resolve("gbk").CodePage.ToString());
+Check("unknown encoding rejected", !EncodingUtil.TryResolve("klingon", out _));
+var badEncoding = SessionProfile.CreateDefault();
+badEncoding.Encoding = "klingon";
+badEncoding.Normalize();
+Check("profile rejects unknown encoding", badEncoding.Encoding == "utf-8", badEncoding.Encoding);
+
 // Session input lock blocks every transmit path.
 var recording = new RecordingTransport();
 var lockProfile = SessionProfile.CreateDefault("lock test");
