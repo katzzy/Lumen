@@ -1177,6 +1177,17 @@ using (var echoSession = new TerminalSession(
            echoProfile, echoTransport, new AppSettings { AutoLog = false }))
 {
     echoSession.ConnectAsync().GetAwaiter().GetResult();
+
+    // Deterministic clock: only the poll delay advances it, so a negative wait
+    // finishes after one iteration instead of sleeping on the wall clock.
+    long echoNow = 0;
+    echoSession.Clock = () => echoNow;
+    echoSession.PollDelay = (_, _) =>
+    {
+        echoNow += 1000;
+        return Task.CompletedTask;
+    };
+
     echoTransport.Emit("Switch# ");
     bool firstMatch = echoSession.WaitForOutputAsync(
         "Switch#", isRegex: false, 500, CancellationToken.None).GetAwaiter().GetResult();

@@ -46,6 +46,13 @@ public sealed class TerminalSession : IDisposable
     private CancellationTokenSource? _scriptCts;
     private int _scriptRunning;
     private volatile bool _inputLocked;
+    /// <summary>Test seam: monotonic clock in milliseconds.</summary>
+    internal Func<long> Clock { get; set; } = static () => Environment.TickCount64;
+
+    /// <summary>Test seam: poll delay used while waiting for output.</summary>
+    internal Func<int, CancellationToken, Task> PollDelay { get; set; } =
+        static (milliseconds, token) => Task.Delay(milliseconds, token);
+
     /// <summary>Device answers produced while parsing; guarded by _buffer.SyncRoot.</summary>
     private readonly List<string> _pendingResponses = new();
 
@@ -591,8 +598,8 @@ public sealed class TerminalSession : IDisposable
             regex = compiled;
         }
 
-        long deadline = Environment.TickCount64 + Math.Clamp(timeoutMs, 100, 600000);
-        while (Environment.TickCount64 < deadline)
+        long deadline = Clock() + Math.Clamp(timeoutMs, 100, 600000);
+        while (Clock() < deadline)
         {
             token.ThrowIfCancellationRequested();
             string buffer;
@@ -638,7 +645,7 @@ public sealed class TerminalSession : IDisposable
                 return true;
             }
 
-            await Task.Delay(25, token).ConfigureAwait(false);
+            await PollDelay(25, token).ConfigureAwait(false);
         }
         return false;
     }
@@ -808,15 +815,15 @@ public sealed class TerminalSession : IDisposable
         var match = StripLineBreaks(line);
         if (match.Length == 0) return true;
 
-        long deadline = Environment.TickCount64 + timeoutMs;
-        while (Environment.TickCount64 < deadline)
+        long deadline = Clock() + timeoutMs;
+        while (Clock() < deadline)
         {
             token.ThrowIfCancellationRequested();
             string buffer;
             lock (_echoLock) buffer = _echo.ToString();
             // Device echo wraps long lines, so ignore CR/LF inserted by the terminal.
             if (StripLineBreaks(buffer).Contains(match, StringComparison.Ordinal)) return true;
-            await Task.Delay(20, token).ConfigureAwait(true);
+            await PollDelay(20, token).ConfigureAwait(true);
         }
         return false;
     }
