@@ -61,6 +61,37 @@ static byte[] TransferFrame(byte sequence, byte[] payload, bool oneK)
 static int NextByte(LoopChannel channel, CancellationToken token) =>
     channel.ReadByteAsync(5000, token).GetAwaiter().GetResult();
 
+/// <summary>
+/// Temp directory that is actually writable: confined/container environments can
+/// expose a %TEMP% the process may not write to.
+/// </summary>
+static string TempPath()
+{
+    string[] candidates =
+    {
+        Path.GetTempPath(),
+        Path.Combine(AppContext.BaseDirectory, "tmp")
+    };
+
+    foreach (var candidate in candidates)
+    {
+        try
+        {
+            Directory.CreateDirectory(candidate);
+            string probe = Path.Combine(candidate, "lumen-probe-" + Guid.NewGuid().ToString("N"));
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return candidate;
+        }
+        catch (Exception)
+        {
+            // try the next candidate
+        }
+    }
+
+    return AppContext.BaseDirectory;
+}
+
 // Reflow
 var wrapped = new[]
 {
@@ -308,7 +339,7 @@ using (var closedSerial = new SerialConnection(new SerialConfig { PortName = "CO
 
 // Persistence: a corrupt JSON file is moved aside, never silently overwritten.
 {
-    string dir = Path.Combine(Path.GetTempPath(), "lumen-store-" + Guid.NewGuid().ToString("N"));
+    string dir = Path.Combine(TempPath(), "lumen-store-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(dir);
     try
     {
@@ -366,7 +397,7 @@ using (var closedSerial = new SerialConnection(new SerialConfig { PortName = "CO
 
 // Logging: a stopped worker must not close the writer of the next session.
 {
-    string restartLogPath = Path.Combine(Path.GetTempPath(), $"lumen-log-{Guid.NewGuid():N}.log");
+    string restartLogPath = Path.Combine(TempPath(), $"lumen-log-{Guid.NewGuid():N}.log");
     try
     {
         using var restarted = new LogService();
@@ -496,7 +527,7 @@ Check("ymodem header name falls back when empty",
 
 // Receives a single file from a hand-written sz-style peer, into a directory target.
 {
-    string dir = Path.Combine(Path.GetTempPath(), "lumen-ymodem-" + Guid.NewGuid().ToString("N"));
+    string dir = Path.Combine(TempPath(), "lumen-ymodem-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(dir);
     try
     {
@@ -568,7 +599,7 @@ Check("ymodem header name falls back when empty",
 
 // A failed receive must not truncate the file that is already there.
 {
-    string dir = Path.Combine(Path.GetTempPath(), "lumen-ymodem-cancel-" + Guid.NewGuid().ToString("N"));
+    string dir = Path.Combine(TempPath(), "lumen-ymodem-cancel-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(dir);
     try
     {
