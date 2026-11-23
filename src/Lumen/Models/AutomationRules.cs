@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -75,6 +76,7 @@ public static class AutomationTextParser
         public bool Enabled { get; set; } = true;
         public string? Pattern { get; set; }
         public string? Color { get; set; }
+        public bool ColorSpecified { get; set; }
         public bool Regex { get; set; } = true;
         public bool RegexSpecified { get; set; }
         public bool IsExact => Pattern is not null;
@@ -145,6 +147,13 @@ public static class AutomationTextParser
             if (HasOptionPrefix(line, HighlightOptionPrefix))
             {
                 error = LineError(i, "@highlight 选项不能用于 Expect 规则");
+                return false;
+            }
+            if (line.StartsWith('@') && !HasEscapedLeadingChar(line))
+            {
+                // Documented rule: a leading @ must be escaped. Silently turning
+                // "@pattern => r" into a regex rule is how typos became rules.
+                error = LineError(i, "行首 @ 需转义为 \\@");
                 return false;
             }
 
@@ -309,12 +318,24 @@ public static class AutomationTextParser
                     error = LineError(i, "regex 只用于 @highlight pattern=... 完整规则");
                     return false;
                 }
+                if (parsedOptions.ColorSpecified)
+                {
+                    // The colour belongs to the rule line; accepting it here used to
+                    // discard it silently.
+                    error = LineError(i, "color 只用于 @highlight pattern=... 完整规则");
+                    return false;
+                }
                 pending = parsedOptions;
                 continue;
             }
             if (HasOptionPrefix(line, ExpectOptionPrefix))
             {
                 error = LineError(i, "@expect 选项不能用于高亮规则");
+                return false;
+            }
+            if (line.StartsWith('@') && !HasEscapedLeadingChar(line))
+            {
+                error = LineError(i, "行首 @ 需转义为 \\@");
                 return false;
             }
 
@@ -446,7 +467,8 @@ public static class AutomationTextParser
                     options.AppendEnter = appendEnter;
                     break;
                 case "cooldown":
-                    if (!int.TryParse(value, out int cooldown) || cooldown < 0 || cooldown > 60000)
+                    if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int cooldown) ||
+                        cooldown < 0 || cooldown > 60000)
                     {
                         error = $"cooldown 需为 0 - 60000 毫秒：{value}";
                         return false;
@@ -492,6 +514,7 @@ public static class AutomationTextParser
                     break;
                 case "color":
                     options.Color = value;
+                    options.ColorSpecified = true;
                     break;
                 case "regex":
                     if (!TryParseBool(value, out bool regex))

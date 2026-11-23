@@ -99,6 +99,7 @@ public sealed partial class VtParser
         _b.CursorVisible = true;
         _b.MouseTracking = MouseTrackingMode.None;
         _b.MouseEncoding = MouseEncodingMode.Default;
+        _b.NewLineMode = false;
         // DECSTR also returns the character set and paste mode to their defaults.
         _b.BracketedPaste = false;
         _g0Special = false;

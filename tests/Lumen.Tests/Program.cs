@@ -876,6 +876,65 @@ badEncoding.Encoding = "klingon";
 badEncoding.Normalize();
 Check("profile rejects unknown encoding", badEncoding.Encoding == "utf-8", badEncoding.Encoding);
 
+// RIS keeps the scrollback; LNM makes a line feed return to column 0.
+{
+    var risBuffer = new ScreenBuffer(20, 3);
+    for (int i = 0; i < 6; i++)
+    {
+        risBuffer.PrintString($"line{i}");
+        risBuffer.CarriageReturn();
+        risBuffer.LineFeed();
+    }
+    int beforeRis = risBuffer.ScrollbackCount;
+    new VtParser(risBuffer).Parse("\x1bc");
+    Check("ris keeps scrollback",
+        beforeRis > 0 && risBuffer.ScrollbackCount == beforeRis,
+        $"{beforeRis} -> {risBuffer.ScrollbackCount}");
+
+    var lnmBuffer = new ScreenBuffer(20, 3);
+    var lnmParser = new VtParser(lnmBuffer);
+    lnmParser.Parse("\x1b[20h");
+    lnmBuffer.PrintString("abc");
+    lnmParser.Parse("\n");
+    Check("lnm makes lf return to column 0", lnmBuffer.CursorCol == 0, lnmBuffer.CursorCol.ToString());
+    lnmParser.Parse("\x1b[!p");
+    Check("soft reset clears lnm", !lnmBuffer.NewLineMode);
+}
+
+// Zero-width format characters and C1 controls must not occupy a cell.
+{
+    Check("zwj is zero width", TerminalText.Width(0x200D) == 0);
+    Check("c1 control is zero width", TerminalText.Width(0x85) == 0);
+    Check("watch emoji is wide", TerminalText.Width(0x231A) == 2);
+
+    var zwjBuffer = new ScreenBuffer(10, 2);
+    zwjBuffer.Print('a');
+    zwjBuffer.Print(0x200D);
+    zwjBuffer.Print(0x85);
+    zwjBuffer.Print('b');
+    Check("zero width characters do not advance the cursor",
+        zwjBuffer.CursorCol == 2 && zwjBuffer.GetScreenLine(0).Cells[1].Rune == 'b',
+        $"col={zwjBuffer.CursorCol} cell={zwjBuffer.GetScreenLine(0).Cells[1].Rune}");
+}
+
+// Option parsing: colour needs the full pattern form, @ must be escaped, cooldown
+// must be a bare integer.
+Check("highlight color without pattern rejected",
+    !AutomationTextParser.TryParseHighlightRules(
+        "@highlight color=#00FF00\n!foo => #22D3EE", out _, out _));
+Check("unescaped leading at rejected",
+    !AutomationTextParser.TryParseExpectRules("@pattern => r", out _, out _));
+Check("escaped leading at accepted",
+    AutomationTextParser.TryParseExpectRules(@"\@pattern => r", out var atRules, out _) &&
+    atRules.Count == 1 && atRules[0].Pattern.StartsWith('@'),
+    atRules.Count.ToString());
+Check("cooldown rejects a signed value",
+    !AutomationTextParser.TryParseExpectRules("@expect cooldown=+1000\nPassword: => admin", out _, out _));
+Check("cooldown accepts a plain value",
+    AutomationTextParser.TryParseExpectRules("@expect cooldown=1000\nPassword: => admin", out var cooldownRules, out _) &&
+    cooldownRules.Count == 1 && cooldownRules[0].CooldownMs == 1000);
+
+
 // Session input lock blocks every transmit path.
 var recording = new RecordingTransport();
 var lockProfile = SessionProfile.CreateDefault("lock test");

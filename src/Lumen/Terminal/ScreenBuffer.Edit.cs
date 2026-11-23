@@ -99,6 +99,8 @@ public sealed partial class ScreenBuffer
 
     public void LineFeed()
     {
+        // LNM (mode 20): a line feed also returns to column 0.
+        if (NewLineMode) CursorCol = 0;
         if (CursorRow == _scrollBottom)
         {
             ScrollUp(1);
@@ -184,6 +186,9 @@ public sealed partial class ScreenBuffer
 
     public void Print(int codepoint)
     {
+        // C1 controls are bytes, not glyphs; printing them used to draw boxes.
+        if (codepoint is >= 0x80 and <= 0x9F) return;
+
         int width = TerminalText.Width(codepoint);
         if (width == 0)
         {

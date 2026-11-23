@@ -97,7 +97,8 @@ public sealed partial class ScreenBuffer
     {
         Columns = Math.Max(1, columns);
         Rows = Math.Max(1, rows);
-        _scrollback.Clear();
+        // The scrollback intentionally survives a RIS (ESC c): a device that
+        // reboots on connect must not erase the history the user still needs.
         _altActive = false;
         _main = CreateLines(Rows, Columns);
         _alt = CreateLines(Rows, Columns);
