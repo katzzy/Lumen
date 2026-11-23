@@ -298,28 +298,43 @@
                                     <Border Background="{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                             BorderBrush="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                             BorderThickness="1"
-                                            CornerRadius="7">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="28" />
-                                            </Grid.ColumnDefinitions>
-                                            <ContentPresenter Grid.Column="0"
-                                                              Margin="10,0,0,0"
-                                                              VerticalAlignment="Center"
-                                                              Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}"
-                                                              ContentTemplate="{Binding SelectionBoxItemTemplate, RelativeSource={RelativeSource AncestorType=ComboBox}}" />
-                                            <Path Grid.Column="1"
-                                                  Data="M 0 0 L 4 4 L 8 0"
-                                                  Stroke="{StaticResource Brush.TextMuted}"
-                                                  StrokeThickness="1.4"
-                                                  HorizontalAlignment="Center"
-                                                  VerticalAlignment="Center" />
-                                        </Grid>
-                                    </Border>
+                                            CornerRadius="7" />
                                 </ControlTemplate>
                             </ToggleButton.Template>
                         </ToggleButton>
+                        <!-- Display layer. It is hit-test visible only while editable, so a
+                             normal combo box still opens from anywhere on its surface. -->
+                        <Grid x:Name="ContentHost"
+                              Margin="10,0,28,0"
+                              VerticalAlignment="Center"
+                              IsHitTestVisible="False">
+                            <ContentPresenter x:Name="ContentSite"
+                                              VerticalAlignment="Center"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" />
+                            <TextBox x:Name="PART_EditableTextBox"
+                                     Style="{x:Null}"
+                                     Visibility="Collapsed"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     Padding="0"
+                                     Margin="0"
+                                     Foreground="{TemplateBinding Foreground}"
+                                     FontFamily="{TemplateBinding FontFamily}"
+                                     FontSize="{TemplateBinding FontSize}"
+                                     CaretBrush="{StaticResource Brush.Accent}"
+                                     SelectionBrush="{StaticResource Brush.Accent}"
+                                     SelectionOpacity="0.35"
+                                     VerticalContentAlignment="Center"
+                                     IsReadOnly="{TemplateBinding IsReadOnly}" />
+                        </Grid>
+                        <Path Data="M 0 0 L 4 4 L 8 0"
+                              Stroke="{StaticResource Brush.TextMuted}"
+                              StrokeThickness="1.4"
+                              HorizontalAlignment="Right"
+                              VerticalAlignment="Center"
+                              Margin="0,0,11,0"
+                              IsHitTestVisible="False" />
                         <Popup x:Name="PART_Popup"
                                IsOpen="{TemplateBinding IsDropDownOpen}"
                                Placement="Bottom"
@@ -348,6 +363,11 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter Property="BorderBrush" Value="#34405A" />
+                        </Trigger>
+                        <Trigger Property="IsEditable" Value="True">
+                            <Setter TargetName="ContentSite" Property="Visibility" Value="Hidden" />
+                            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="ContentHost" Property="IsHitTestVisible" Value="True" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -514,11 +534,23 @@
                     <Border x:Name="Bd" Background="Transparent" CornerRadius="5" Padding="10,7">
                         <Grid>
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="18" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="1"
+                            <Path x:Name="CheckMark"
+                                  Grid.Column="0"
+                                  Data="M 0 4 L 3 7 L 8 1"
+                                  Stroke="{StaticResource Brush.Accent}"
+                                  StrokeThickness="1.8"
+                                  StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round"
+                                  VerticalAlignment="Center"
+                                  Visibility="Collapsed" />
+                            <ContentPresenter Grid.Column="1"
+                                              ContentSource="Header"
+                                              VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="2"
                                        Text="{TemplateBinding InputGestureText}"
                                        Foreground="{StaticResource Brush.TextMuted}"
                                        Margin="28,0,0,0"
@@ -526,6 +558,9 @@
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
+                        </Trigger>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource Brush.SurfaceHover}" />
                         </Trigger>

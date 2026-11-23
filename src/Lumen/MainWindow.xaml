@@ -787,10 +787,16 @@
                 </Grid>
             </Border>
 
+            <!-- Modal host: keeps Tab inside the dialog while it is open, so keys
+                 cannot reach the terminal underneath and go to the device. -->
             <Grid x:Name="OverlayHost"
                   Grid.RowSpan="3"
                   Panel.ZIndex="20"
                   Background="#B8000000"
+                  Focusable="False"
+                  KeyboardNavigation.TabNavigation="Cycle"
+                  KeyboardNavigation.ControlTabNavigation="Cycle"
+                  KeyboardNavigation.DirectionalNavigation="Cycle"
                   Visibility="Collapsed" />
         </Grid>
     </Border>

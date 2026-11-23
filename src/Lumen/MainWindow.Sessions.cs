@@ -28,9 +28,13 @@ public partial class MainWindow
 {
     private void SessionList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
+        // Only a double-click on an entry opens it: the handler sits on the list,
+        // so a double-click on a group header or empty space would otherwise
+        // connect whatever happened to be selected before.
+        if (FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject) is null) return;
         if (SessionList.SelectedItem is SessionProfile profile)
         {
-            StartSession(profile, CreateTransport(profile));
+            _ = StartSessionAsync(profile, CreateTransport(profile));
         }
     }
 
@@ -44,7 +48,7 @@ public partial class MainWindow
     {
         if (SessionList.SelectedItem is SessionProfile profile)
         {
-            StartSession(profile, CreateTransport(profile));
+            _ = StartSessionAsync(profile, CreateTransport(profile));
         }
     }
 
@@ -132,72 +136,51 @@ public partial class MainWindow
         var view = new SessionEditorView(profile.Clone(), _ports, isNew);
         view.Saved += updated =>
         {
+            SessionProfile stored;
             if (isNew)
             {
-                _store.Add(updated);
-                _sessions.Add(updated);
+                stored = updated;
+                _store.Add(stored);
+                _sessions.Add(stored);
             }
             else
             {
-                _store.Update(updated);
-                var index = _sessions.ToList().FindIndex(s => s.Id == updated.Id);
-                if (index >= 0) _sessions[index] = updated;
+                // Apply into the live instance instead of replacing it: tabs and
+                // the session list share this object, and replacing it orphaned
+                // the tab (reconnect used stale settings and later edits were not
+                // persisted because _sessions no longer contained it).
+                stored = _sessions.FirstOrDefault(s => s.Id == updated.Id) ?? profile;
+                stored.ApplyFrom(updated);
+                if (!_sessions.Contains(stored)) _sessions.Add(stored);
+                _store.Update(stored);
             }
 
             _sessionsView.Refresh();
             UpdateSessionCount();
-            var tab = _tabs.FirstOrDefault(t => t.Profile.Id == updated.Id);
+            var tab = _tabs.FirstOrDefault(t => t.Profile.Id == stored.Id);
             if (tab is not null)
             {
-                tab.Profile.Name = updated.Name;
-                tab.Profile.Group = updated.Group;
-                tab.Profile.VendorId = updated.VendorId;
-                tab.Profile.Encoding = updated.Encoding;
-                tab.Profile.AutoPaging = updated.AutoPaging;
-                tab.Profile.QuickCommands = updated.QuickCommands.Select(q => q.Clone()).ToList();
-                tab.Profile.PasteLineDelayMs = updated.PasteLineDelayMs;
-                tab.Profile.SendCharDelayMs = updated.SendCharDelayMs;
-                tab.Profile.WaitForEcho = updated.WaitForEcho;
-                tab.Profile.EchoTimeoutMs = updated.EchoTimeoutMs;
-                tab.Profile.RawLog = updated.RawLog;
-                tab.Profile.AutoReconnect = updated.AutoReconnect;
-                tab.Profile.TransportKind = updated.TransportKind;
-                tab.Profile.PipeName = updated.PipeName;
-                tab.Profile.TerminalColumns = updated.TerminalColumns;
-                tab.Profile.Serial.BreakDurationMs = updated.Serial.BreakDurationMs;
-                tab.Profile.LogDirectory = updated.LogDirectory;
-                tab.Profile.ConfirmDangerousPaste = updated.ConfirmDangerousPaste;
-                tab.Profile.InitCommands = updated.InitCommands;
-                tab.Profile.AutoLog = updated.AutoLog;
+                tab.Profile.ApplyFrom(stored);
 
                 // Runtime session settings that can change without reconnecting.
-                tab.Session.Profile.Name = updated.Name;
-                tab.Session.Profile.LogDirectory = updated.LogDirectory;
-                tab.Session.Profile.RawLog = updated.RawLog;
-                tab.Session.Profile.AutoLog = updated.AutoLog;
-                tab.Session.Profile.AutoReconnect = updated.AutoReconnect;
-                tab.Session.Profile.TransportKind = updated.TransportKind;
-                tab.Session.Profile.PipeName = updated.PipeName;
-                tab.Session.Profile.TerminalColumns = updated.TerminalColumns;
-                tab.Session.Profile.Serial.BreakDurationMs = updated.Serial.BreakDurationMs;
-                if (tab.Session.Transport is SerialConnection serial) serial.SetAutoReconnect(updated.AutoReconnect);
+                tab.Session.ApplyLiveSettings(stored);
 
-                tab.View.TerminalFontSize = updated.FontSize;
-                tab.View.FixedColumns = updated.TerminalColumns;
-                tab.HexView.HexFontSize = Math.Max(10, updated.FontSize - 1.5);
+                tab.View.TerminalFontSize = stored.FontSize;
+                tab.View.FixedColumns = stored.TerminalColumns;
+                tab.HexView.HexFontSize = Math.Max(10, stored.FontSize - 1.5);
                 UpdateTabVisual(tab);
                 if (ReferenceEquals(_active, tab))
                 {
                     ActiveSubtitle.Text = BuildSubtitle(tab);
-                    EncodingText.Text = updated.Encoding.ToUpperInvariant();
+                    EncodingText.Text = stored.Encoding.ToUpperInvariant();
                 }
             }
             HideOverlay();
             SetStatus(isNew
-                ? $"已创建会话：{updated.Name}"
+                ? $"已创建会话：{stored.Name}"
                 : tab is not null
-                    ? $"已保存会话：{updated.Name}（连接参数、编码与初始化命令将在重新连接后生效）"
-                    : $"已保存会话：{updated.Name}");
+                    ? $"已保存会话：{stored.Name}（连接参数、编码与初始化命令将在重新连接后生效）"
+                    : $"已保存会话：{stored.Name}");
         };
         view.Cancelled += HideOverlay;
         ShowOverlay(view);

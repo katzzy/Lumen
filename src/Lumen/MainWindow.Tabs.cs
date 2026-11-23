@@ -26,7 +26,12 @@ namespace Lumen;
 
 public partial class MainWindow
 {
-    private async void StartSession(SessionProfile profile, ITerminalTransport transport)
+    /// <summary>
+    /// Opens a tab and connects it. Everything that runs after the first await
+    /// re-checks the tab, because the user may have closed or switched it while
+    /// the connection was being established.
+    /// </summary>
+    private async Task StartSessionAsync(SessionProfile profile, ITerminalTransport transport)
     {
         var existing = _tabs.FirstOrDefault(t => t.Profile.Id == profile.Id);
         if (existing is not null)
@@ -35,101 +40,116 @@ public partial class MainWindow
             return;
         }
 
-        var session = new TerminalSession(profile, transport, _settings);
-        var tab = new TabEntry(profile, session) { Connecting = true, AutoVendor = VendorCatalog.IsAuto(profile.VendorId) };
-        var view = new TerminalView
+        TabEntry? tab;
+        try
         {
-            Session = session,
-            TerminalFontSize = profile.FontSize > 0 ? profile.FontSize : _settings.FontSize,
-            TerminalFontFamily = _settings.FontFamily,
-            FixedColumns = profile.TerminalColumns
-        };
-        tab.View = view;
+            var session = new TerminalSession(profile, transport, _settings);
+            tab = new TabEntry(profile, session) { Connecting = true, AutoVendor = VendorCatalog.IsAuto(profile.VendorId) };
+            var view = new TerminalView
+            {
+                Session = session,
+                TerminalFontSize = profile.FontSize > 0 ? profile.FontSize : _settings.FontSize,
+                TerminalFontFamily = _settings.FontFamily,
+                FixedColumns = profile.TerminalColumns
+            };
+            tab.View = view;
 
-        var hexView = new HexView
-        {
-            Session = session,
-            HexFontSize = Math.Max(10, profile.FontSize > 0 ? profile.FontSize - 1.5 : _settings.FontSize - 1.5),
-            Visibility = Visibility.Collapsed
-        };
-        tab.HexView = hexView;
+            var hexView = new HexView
+            {
+                Session = session,
+                HexFontSize = Math.Max(10, profile.FontSize > 0 ? profile.FontSize - 1.5 : _settings.FontSize - 1.5),
+                Visibility = Visibility.Collapsed
+            };
+            tab.HexView = hexView;
 
-        var container = new Grid { Visibility = Visibility.Collapsed };
-        container.Children.Add(view);
-        container.Children.Add(hexView);
-        tab.Container = container;
-        TerminalPanes.Children.Add(container);
+            var container = new Grid { Visibility = Visibility.Collapsed };
+            container.Children.Add(view);
+            container.Children.Add(hexView);
+            tab.Container = container;
+            TerminalPanes.Children.Add(container);
 
-        view.PasteRequested += text => _ = PasteIntoSessionAsync(tab, text);
-        view.FindRequested += () => ShowFind();
-        view.CopyPerformed += () => SetStatus("已复制到剪贴板");
-        view.Cleared += () => SetStatus("已清屏（仅本机）");
-        session.PasteProgress += (current, total) => SetStatus($"正在粘贴 {current}/{total} 行…");
-        session.StateChanged += () =>
-        {
+            view.PasteRequested += text => _ = PasteIntoSessionAsync(tab, text);
+            view.FindRequested += () => ShowFind();
+            view.CopyPerformed += () => SetStatus("已复制到剪贴板");
+            view.Cleared += () => SetStatus("已清屏（仅本机）");
+            session.PasteProgress += (current, total) => SetStatus($"正在粘贴 {current}/{total} 行…");
+            session.StateChanged += () =>
+            {
+                UpdateTabVisual(tab);
+                if (ReferenceEquals(_active, tab)) UpdateToolbar();
+            };
+            session.TitleChanged += () =>
+            {
+                if (ReferenceEquals(_active, tab) && !string.IsNullOrWhiteSpace(session.Title))
+                {
+                    SetStatus($"设备标题：{session.Title}");
+                }
+            };
+            session.VendorDetected += vendor =>
+            {
+                tab.Profile.VendorId = vendor.Id;
+                tab.Profile.AutoPaging = !string.IsNullOrWhiteSpace(vendor.PagingCommand);
+                if (tab.AutoVendor)
+                {
+                    tab.Profile.QuickCommands = vendor.QuickCommands.Select(q => q.Clone()).ToList();
+                }
+                if (string.Equals(session.Profile.Encoding, vendor.Encoding, StringComparison.OrdinalIgnoreCase))
+                {
+                    tab.Profile.Encoding = vendor.Encoding;
+                }
+
+                UpdateTabVisual(tab);
+                if (ReferenceEquals(_active, tab))
+                {
+                    UpdateToolbar();
+                    ActiveSubtitle.Text = BuildSubtitle(tab);
+                    EncodingText.Text = tab.Profile.Encoding.ToUpperInvariant();
+                    SetStatus($"已识别厂商：{vendor.DisplayName}");
+                }
+            };
+
+            BuildTabHeader(tab);
+            _tabs.Add(tab);
+            ActivateTab(tab);
+            UpdateEmptyState();
+            UpdateSessionCount();
+
+            SetStatus($"正在连接 {profile.Name}…");
+            bool ok = await session.ConnectAsync();
+
+            // The tab may have been closed (or the session replaced) meanwhile.
+            if (!_tabs.Contains(tab)) return;
+            tab.Connecting = false;
             UpdateTabVisual(tab);
-            if (ReferenceEquals(_active, tab)) UpdateToolbar();
-        };
-        session.TitleChanged += () =>
-        {
-            if (ReferenceEquals(_active, tab) && !string.IsNullOrWhiteSpace(session.Title))
-            {
-                SetStatus($"设备标题：{session.Title}");
-            }
-        };
-        session.VendorDetected += vendor =>
-        {
-            tab.Profile.VendorId = vendor.Id;
-            tab.Profile.AutoPaging = !string.IsNullOrWhiteSpace(vendor.PagingCommand);
-            if (tab.AutoVendor)
-            {
-                tab.Profile.QuickCommands = vendor.QuickCommands.Select(q => q.Clone()).ToList();
-            }
-            if (string.Equals(session.Profile.Encoding, vendor.Encoding, StringComparison.OrdinalIgnoreCase))
-            {
-                tab.Profile.Encoding = vendor.Encoding;
-            }
 
-            UpdateTabVisual(tab);
-            if (ReferenceEquals(_active, tab))
+            if (ok)
+            {
+                if (ReferenceEquals(_active, tab))
+                {
+                    UpdateToolbar();
+                    SetStatus($"已连接 {profile.Serial.PortName} · {profile.Serial.BaudRate}");
+                    view.Focus();
+                    if (session.Transport is SerialConnection serial)
+                    {
+                        _suppressToggle = true;
+                        DtrToggle.IsChecked = serial.Dtr;
+                        RtsToggle.IsChecked = serial.Rts;
+                        _suppressToggle = false;
+                    }
+                }
+            }
+            else if (ReferenceEquals(_active, tab))
             {
                 UpdateToolbar();
-                ActiveSubtitle.Text = BuildSubtitle(tab);
-                EncodingText.Text = tab.Profile.Encoding.ToUpperInvariant();
-                SetStatus($"已识别厂商：{vendor.DisplayName}");
-            }
-        };
-
-        BuildTabHeader(tab);
-        _tabs.Add(tab);
-        ActivateTab(tab);
-        UpdateEmptyState();
-        UpdateSessionCount();
-
-        SetStatus($"正在连接 {profile.Name}…");
-        bool ok = await session.ConnectAsync();
-        tab.Connecting = false;
-        UpdateTabVisual(tab);
-        UpdateToolbar();
-
-        if (ok)
-        {
-            SetStatus($"已连接 {profile.Serial.PortName} · {profile.Serial.BaudRate}");
-            view.Focus();
-            var serial = session.Transport as SerialConnection;
-            if (serial is not null)
-            {
-                _suppressToggle = true;
-                DtrToggle.IsChecked = serial.Dtr;
-                RtsToggle.IsChecked = serial.Rts;
-                _suppressToggle = false;
+                SetStatus(profile.AutoReconnect
+                    ? $"连接失败：{profile.Serial.PortName}，正在自动重试…"
+                    : $"连接失败：{profile.Serial.PortName}", true);
             }
         }
-        else
+        catch (Exception ex)
         {
-            SetStatus(profile.AutoReconnect
-                ? $"连接失败：{profile.Serial.PortName}，正在自动重试…"
-                : $"连接失败：{profile.Serial.PortName}", true);
+            App.LogError("start session", ex);
+            SetStatus($"无法建立连接：{ex.Message}", true);
         }
     }
 

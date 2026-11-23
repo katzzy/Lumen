@@ -47,6 +47,8 @@ public sealed partial class TerminalView : FrameworkElement
     private readonly Dictionary<int, List<int>> _matchesByLine = new();
     private int _matchIndex = -1;
     private int _searchVersion;
+    /// <summary>Buffer revision the current match list was built against.</summary>
+    private long _searchRevision = -1;
     private int _fixedColumns;
     private bool _inputLocked;
     private bool _mousePressed;

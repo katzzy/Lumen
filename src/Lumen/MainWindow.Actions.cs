@@ -42,6 +42,18 @@ public partial class MainWindow
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
         });
+
+        // Move keyboard focus into the dialog. TabNavigation="Cycle" on the host
+        // then keeps every key inside it instead of reaching the terminal.
+        content.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (OverlayHost.Visibility != Visibility.Visible) return;
+            if (OverlayHost.IsKeyboardFocusWithin) return;
+            if (!content.Focus())
+            {
+                content.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+            }
+        }));
     }
 
     private void HideOverlay()
@@ -182,7 +194,7 @@ public partial class MainWindow
         profile.TransportKind = SessionTransportKind.NamedPipe;
         profile.PipeName = pipeName;
         ApplySettingsDefaults(profile);
-        StartSession(profile, CreateTransport(profile));
+        _ = StartSessionAsync(profile, CreateTransport(profile));
     }
 
     private void Break_Click(object sender, RoutedEventArgs e)
@@ -386,6 +398,8 @@ public partial class MainWindow
     {
         _findSearchCts?.Cancel();
         _findSearchCts = null;
+        _findQuery = null;
+        _findScope = null;
         if (FindBar.Visibility != Visibility.Visible) return;
         FindBar.Visibility = Visibility.Collapsed;
         _active?.View.ClearSearch();
@@ -403,12 +417,16 @@ public partial class MainWindow
             return;
         }
 
+        _findQuery = null;
+        _findScope = null;
         try
         {
             await Task.Delay(150, cts.Token);
             int count = await tab.View.SetSearchAsync(FindBox.Text, cts.Token);
             if (cts.IsCancellationRequested || !ReferenceEquals(tab, _active)) return;
             FindCount.Text = $"{count} 项";
+            _findQuery = FindBox.Text;
+            _findScope = tab;
             if (count > 0) tab.View.FindNext(true);
         }
         catch (OperationCanceledException)
@@ -417,30 +435,46 @@ public partial class MainWindow
         }
     }
 
-    private async void FindPrev_Click(object sender, RoutedEventArgs e)
-    {
-        var tab = _active;
-        if (tab is null) return;
-        _findSearchCts?.Cancel();
-        var cts = new CancellationTokenSource();
-        _findSearchCts = cts;
-        int count = await tab.View.SetSearchAsync(FindBox.Text, cts.Token);
-        if (cts.IsCancellationRequested || !ReferenceEquals(tab, _active)) return;
-        FindCount.Text = $"{count} 项";
-        if (count > 0) tab.View.FindNext(false);
-    }
+    private async void FindPrev_Click(object sender, RoutedEventArgs e) => await FindStepAsync(false);
 
-    private async void FindNext_Click(object sender, RoutedEventArgs e)
+    private async void FindNext_Click(object sender, RoutedEventArgs e) => await FindStepAsync(true);
+
+    /// <summary>
+    /// Steps through the existing match list. Re-searching on every click reset the
+    /// match index, so "next" always reported the first hit and "previous" the last.
+    /// </summary>
+    private async Task FindStepAsync(bool forward)
     {
         var tab = _active;
         if (tab is null) return;
+
+        bool needsSearch =
+            !ReferenceEquals(_findScope, tab) ||
+            !string.Equals(_findQuery, FindBox.Text, StringComparison.Ordinal) ||
+            tab.View.IsSearchStale;
+
+        if (!needsSearch)
+        {
+            tab.View.FindNext(forward);
+            return;
+        }
+
         _findSearchCts?.Cancel();
         var cts = new CancellationTokenSource();
         _findSearchCts = cts;
-        int count = await tab.View.SetSearchAsync(FindBox.Text, cts.Token);
-        if (cts.IsCancellationRequested || !ReferenceEquals(tab, _active)) return;
-        FindCount.Text = $"{count} 项";
-        if (count > 0) tab.View.FindNext(true);
+        try
+        {
+            int count = await tab.View.SetSearchAsync(FindBox.Text, cts.Token);
+            if (cts.IsCancellationRequested || !ReferenceEquals(tab, _active)) return;
+            FindCount.Text = $"{count} 项";
+            _findQuery = FindBox.Text;
+            _findScope = tab;
+            if (count > 0) tab.View.FindNext(forward);
+        }
+        catch (OperationCanceledException)
+        {
+            // A newer search superseded this one.
+        }
     }
 
     private void FindClose_Click(object sender, RoutedEventArgs e)
@@ -500,10 +534,10 @@ public partial class MainWindow
             return;
         }
 
-        if (baud < 300 || baud > 921600)
+        if (baud < SerialConfig.MinBaudRate || baud > SerialConfig.MaxBaudRate)
         {
             RevertBaudSelection();
-            SetStatus("波特率需在 300 - 921600 之间", true);
+            SetStatus($"波特率需在 {SerialConfig.MinBaudRate} - {SerialConfig.MaxBaudRate} 之间", true);
             return;
         }
 

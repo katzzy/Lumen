@@ -33,7 +33,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<int> _baudRates = new()
     {
         300, 1200, 2400, 4800, 9600, 19200, 38400, 57600,
-        115200, 230400, 460800, 921600
+        115200, 230400, 460800, 921600, 1500000, 2000000, 3000000, 4000000
     };
     private readonly DispatcherTimer _pollTimer;
     private readonly DispatcherTimer _deviceRefreshTimer;
@@ -52,6 +52,9 @@ public partial class MainWindow : Window
     private int _completionIndex;
     private bool _completionActive;
     private CancellationTokenSource? _findSearchCts;
+    /// <summary>The query the current match list was built for, per tab.</summary>
+    private string? _findQuery;
+    private object? _findScope;
 
     public MainWindow(AppSettings settings, SessionStore store, string[] args)
     {
@@ -202,7 +205,7 @@ public partial class MainWindow : Window
             }
             if (int.TryParse(GetArg("--baud"), out int baud)) profile.Serial.BaudRate = baud;
             ApplySettingsDefaults(profile);
-            StartSession(profile, CreateTransport(profile));
+            _ = StartSessionAsync(profile, CreateTransport(profile));
             return;
         }
 
@@ -210,7 +213,7 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(sessionId))
         {
             var profile = _sessions.FirstOrDefault(s => s.Id == sessionId);
-            if (profile is not null) StartSession(profile, CreateTransport(profile));
+            if (profile is not null) _ = StartSessionAsync(profile, CreateTransport(profile));
         }
     }
 
@@ -244,7 +247,7 @@ public partial class MainWindow : Window
         profile.Serial.BaudRate = 9600;
         profile.AutoLog = false;
         profile.FontSize = _settings.FontSize;
-        StartSession(profile, new DemoTransport());
+        _ = StartSessionAsync(profile, new DemoTransport());
     }
 
     private void UpdateStatusBar()
@@ -568,9 +571,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!int.TryParse(BaudText.Text.Trim(), out int baud) || baud < 300 || baud > 921600)
+        if (!int.TryParse(BaudText.Text.Trim(), out int baud) ||
+            baud < SerialConfig.MinBaudRate || baud > SerialConfig.MaxBaudRate)
         {
-            SetStatus("波特率无效，请输入 300 - 921600 之间的数值", true);
+            SetStatus(
+                $"波特率无效，请输入 {SerialConfig.MinBaudRate} - {SerialConfig.MaxBaudRate} 之间的数值",
+                true);
             BaudText.Focus();
             BaudText.SelectAll();
             return;
@@ -592,7 +598,7 @@ public partial class MainWindow : Window
         profile.Serial.PortName = port.PortName;
         profile.Serial.BaudRate = baud;
         ApplySettingsDefaults(profile);
-        StartSession(profile, CreateTransport(profile));
+        _ = StartSessionAsync(profile, CreateTransport(profile));
     }
 
     private TabEntry? FindBusyTabForEndpoint(SessionTransportKind kind, string endpoint)
@@ -612,7 +618,7 @@ public partial class MainWindow : Window
         string port = profile.DisplayPort;
         CloseTab(tab);
         SetStatus($"正在重新连接 {port}…");
-        StartSession(profile, CreateTransport(profile));
+        _ = StartSessionAsync(profile, CreateTransport(profile));
     }
 
     private void NewSession_Click(object sender, RoutedEventArgs e)

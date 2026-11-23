@@ -389,6 +389,21 @@ public sealed partial class TerminalView
         InvalidateVisual();
     }
 
+    /// <summary>
+    /// Alt-Tab or an overlay steals the mouse capture without a mouse-up, which
+    /// used to leave the view in "dragging" state so the selection followed the
+    /// pointer even with no button pressed.
+    /// </summary>
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        if (!_selecting && !_mousePressed) return;
+        _selecting = false;
+        _mousePressed = false;
+        _mouseButton = -1;
+        InvalidateVisual();
+    }
+
     public string GetSelectedText()
     {
         if (_session is null || !_hasSelection) return "";
@@ -532,9 +547,21 @@ public sealed partial class TerminalView
             list.Add(i);
         }
 
+        _searchRevision = _session?.Buffer.TotalPrinted ?? 0;
         InvalidateVisual();
         return _matches.Count;
     }
+
+    /// <summary>
+    /// True when new output arrived (or the buffer was resized) since the match
+    /// list was built, so the find bar has to search again before stepping.
+    /// </summary>
+    public bool IsSearchStale =>
+        _session is not null &&
+        (_searchText.Length > 0) &&
+        (_searchRevision != _session.Buffer.TotalPrinted);
+
+    public int MatchCount => _matches.Count;
 
     private static int CellWidth(TerminalLine line, int cellIndex)
     {
@@ -573,6 +600,7 @@ public sealed partial class TerminalView
         _matches.Clear();
         _matchesByLine.Clear();
         _matchIndex = -1;
+        _searchRevision = -1;
         InvalidateVisual();
     }
 

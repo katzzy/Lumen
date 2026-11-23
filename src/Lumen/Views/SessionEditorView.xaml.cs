@@ -240,14 +240,16 @@ public partial class SessionEditorView : UserControl
         int baud = _profile.Serial.BaudRate;
         if (pipeTransport)
         {
-            if (int.TryParse(BaudBox.Text.Trim(), out int pipeBaud) && pipeBaud is >= 300 and <= 921600)
+            if (int.TryParse(BaudBox.Text.Trim(), out int pipeBaud) &&
+                pipeBaud >= SerialConfig.MinBaudRate && pipeBaud <= SerialConfig.MaxBaudRate)
             {
                 baud = pipeBaud;
             }
         }
-        else if (!int.TryParse(BaudBox.Text.Trim(), out baud) || baud < 300 || baud > 921600)
+        else if (!int.TryParse(BaudBox.Text.Trim(), out baud) ||
+                 baud < SerialConfig.MinBaudRate || baud > SerialConfig.MaxBaudRate)
         {
-            ErrorText.Text = "波特率需在 300 - 921600 之间";
+            ErrorText.Text = $"波特率需在 {SerialConfig.MinBaudRate} - {SerialConfig.MaxBaudRate} 之间";
             BaudBox.Focus();
             BaudBox.SelectAll();
             return;

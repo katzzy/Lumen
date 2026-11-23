@@ -17,7 +17,11 @@ public partial class ConfirmView : UserControl
     public event Action? Confirmed;
     public event Action? Cancelled;
 
-    private void Root_Loaded(object sender, RoutedEventArgs e) => ConfirmButton.Focus();
+    /// <summary>
+    /// Focus starts on Cancel: these dialogs guard deletes, dangerous pastes and
+    /// sends, so a stray Enter must not confirm them.
+    /// </summary>
+    private void Root_Loaded(object sender, RoutedEventArgs e) => CancelButton.Focus();
 
     private void Confirm_Click(object sender, RoutedEventArgs e) => Confirmed?.Invoke();
 
@@ -28,11 +32,6 @@ public partial class ConfirmView : UserControl
         if (e.Key == Key.Escape)
         {
             Cancelled?.Invoke();
-            e.Handled = true;
-        }
-        else if (e.Key == Key.Enter)
-        {
-            Confirmed?.Invoke();
             e.Handled = true;
         }
     }
