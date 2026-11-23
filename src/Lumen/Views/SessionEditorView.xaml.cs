@@ -336,7 +336,11 @@ public partial class SessionEditorView : UserControl
         updated.RawLog = RawLogCheck.IsChecked == true;
         updated.AutoReconnect = AutoReconnectCheck.IsChecked == true;
         updated.InitCommands = InitCommandsBox.Text.Trim();
-        updated.QuickCommands = _commands.ToList();
+        // A half-added quick command with no command text would render an empty
+        // button; drop those rows instead of saving them.
+        updated.QuickCommands = _commands
+            .Where(c => !string.IsNullOrWhiteSpace(c.Command))
+            .ToList();
 
         Saved?.Invoke(updated);
     }
