@@ -306,8 +306,11 @@ public sealed partial class VtParser
                 break;
             case '=':
             case '>':
+                // Application keypad modes (DECKPAM/DECKPNM) are accepted but not
+                // tracked: the key encoder always sends the same keypad sequences.
                 break;
             case '\\':
+                // Stray string terminator; nothing to do in ground state.
                 break;
             case '\x1b':
                 _state = State.Escape;
@@ -629,6 +632,7 @@ public sealed partial class VtParser
                 _b.RestoreCursor();
                 break;
             case 't':
+                // Window manipulation (resize, iconify, ...) is ignored.
                 break;
             case 'p':
                 if (_intermediate == '!') SoftReset();

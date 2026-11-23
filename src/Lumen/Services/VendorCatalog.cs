@@ -364,31 +364,15 @@ public static class VendorCatalog
             if (vendor.Id is "auto" or "generic") continue;
             foreach (var pattern in vendor.DetectPatterns)
             {
-                try
+                // Patterns are compile-time constants; an invalid one is a bug in
+                // this catalog, not something a user can trigger.
+                if (Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 {
-                    if (Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-                    {
-                        return vendor;
-                    }
-                }
-                catch
-                {
-                    // ignore malformed user patterns
+                    return vendor;
                 }
             }
         }
         return null;
-    }
-
-    public static void ApplyDefaults(SessionProfile profile, VendorProfile vendor)
-    {
-        profile.VendorId = vendor.Id;
-        if (vendor.Id is "auto" or "generic") return;
-
-        profile.Serial.BaudRate = vendor.DefaultBaud;
-        profile.Encoding = vendor.Encoding;
-        profile.AutoPaging = !string.IsNullOrWhiteSpace(vendor.PagingCommand);
-        profile.QuickCommands = vendor.QuickCommands.Select(q => q.Clone()).ToList();
     }
 
     public static string Describe(VendorProfile vendor)

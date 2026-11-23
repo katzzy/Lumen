@@ -44,7 +44,6 @@ public sealed partial class ScreenBuffer
         _savedAlt.Col = Math.Clamp(_savedAlt.Col, 0, columns - 1);
 
         RebuildTabStops(oldColumns, columns);
-        _scrollback.TrimTo(ScrollbackLimit);
     }
 
     private bool ResizeWithReflow(int newColumns, int newRows, int cursorRow, int cursorCol, int scrollbackBudget)
@@ -197,7 +196,6 @@ public sealed partial class ScreenBuffer
         CursorRow = Math.Clamp(result.CursorLine - start, 0, Rows - 1);
         CursorCol = Math.Clamp(result.CursorColumn, 0, Columns - 1);
         NeedsFullReflow = false;
-        _scrollback.TrimTo(ScrollbackLimit);
     }
 
     private long ComputeSignature()

@@ -182,8 +182,6 @@ public sealed partial class ScreenBuffer
         _scrollback.Add(line);
     }
 
-    public void ClearScrollback() => _scrollback.Clear();
-
     public void Print(int codepoint)
     {
         // C1 controls are bytes, not glyphs; printing them used to draw boxes.

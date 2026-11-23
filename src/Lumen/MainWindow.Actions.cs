@@ -640,7 +640,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 2, 0, 0)
             });
             button.Content = row;
-            button.Click += async (_, _) => await SendQuickCommandAsync(profile, command);
+            button.Click += async (_, _) => await SendQuickCommandAsync(command);
             stack.Children.Add(button);
         }
 

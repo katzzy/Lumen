@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace Lumen.Terminal;
 
 public sealed partial class VtParser

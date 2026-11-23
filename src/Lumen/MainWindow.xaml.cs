@@ -624,7 +624,7 @@ public partial class MainWindow : Window
 
     private void Demo_Click(object sender, RoutedEventArgs e) => OpenDemoSession();
 
-    private async Task SendQuickCommandAsync(SessionProfile profile, QuickCommand command)
+    private async Task SendQuickCommandAsync(QuickCommand command)
     {
         var tab = _active;
         if (tab is null || !tab.Session.IsConnected) return;

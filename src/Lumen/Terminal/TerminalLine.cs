@@ -21,18 +21,6 @@ public sealed class TerminalLine
 
     public int Length => Cells.Length;
 
-    public void Resize(int columns)
-    {
-        if (columns == Cells.Length) return;
-        var next = new Cell[columns];
-        int copy = Math.Min(columns, Cells.Length);
-        Array.Copy(Cells, next, copy);
-        for (int i = copy; i < columns; i++)
-        {
-            next[i] = Cell.Empty;
-        }
-        Cells = next;
-    }
 
     public void Clear()
     {

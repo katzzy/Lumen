@@ -458,17 +458,6 @@ public sealed partial class TerminalView
         Cleared?.Invoke();
     }
 
-    public int SetSearch(string query)
-    {
-        _searchVersion++;
-        if (!BeginSearch(query)) return 0;
-
-        var buffer = _session!.Buffer;
-        int total = buffer.TotalDisplayLines;
-        for (int i = 0; i < total; i++) AddMatchesForLine(buffer, i);
-        return FinishSearch();
-    }
-
     /// <summary>
     /// Chunked search used by the find bar. It yields to the dispatcher between
     /// batches so a 10k-line scrollback cannot freeze the UI for ~50ms per key.

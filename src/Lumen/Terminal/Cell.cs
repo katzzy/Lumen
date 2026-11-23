@@ -31,12 +31,4 @@ public struct Cell
 
     public static Cell Empty => new() { Rune = ' ', Fg = 0, Bg = 0, Flags = CellFlags.None };
 
-    public readonly Cell WithRune(int rune) => new()
-    {
-        Rune = rune,
-        Fg = Fg,
-        Bg = Bg,
-        Flags = Flags,
-        Combining = Combining
-    };
 }
