@@ -13,7 +13,12 @@ public enum CellFlags : ushort
     Hidden = 1 << 6,
     Strike = 1 << 7,
     Wide = 1 << 8,
-    WideTail = 1 << 9
+    WideTail = 1 << 9,
+    /// <summary>
+    /// A blank inserted only because a double-width glyph could not straddle the
+    /// right edge. It is dropped on the next reflow instead of becoming a space.
+    /// </summary>
+    ReflowPadding = 1 << 10
 }
 
 public struct Cell

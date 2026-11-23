@@ -10,10 +10,7 @@ public sealed class TerminalLine
     public TerminalLine(int columns)
     {
         Cells = new Cell[columns];
-        for (int i = 0; i < columns; i++)
-        {
-            Cells[i] = Cell.Empty;
-        }
+        Array.Fill(Cells, Cell.Empty);
     }
 
     private TerminalLine(Cell[] cells, bool wrapped)
@@ -39,35 +36,12 @@ public sealed class TerminalLine
 
     public void Clear()
     {
-        for (int i = 0; i < Cells.Length; i++)
-        {
-            Cells[i] = Cell.Empty;
-        }
+        Array.Fill(Cells, Cell.Empty);
         Wrapped = false;
     }
 
-    public string GetText(int start = 0, int length = -1)
-    {
-        if (length < 0) length = Cells.Length - start;
-        int end = Math.Min(Cells.Length, start + length);
-        var sb = new StringBuilder(end - start);
-        for (int i = start; i < end; i++)
-        {
-            var cell = Cells[i];
-            if ((cell.Flags & CellFlags.WideTail) != 0) continue;
-            int rune = cell.Rune == 0 ? ' ' : cell.Rune;
-            if (rune > 0 && rune <= 0x10FFFF && !char.IsSurrogate((char)Math.Min(rune, 0xFFFF)))
-            {
-                sb.Append(char.ConvertFromUtf32(rune));
-            }
-            else
-            {
-                sb.Append(' ');
-            }
-            if (cell.Combining is not null) sb.Append(cell.Combining);
-        }
-        return sb.ToString().TrimEnd();
-    }
+    public string GetText(int start = 0, int length = -1) =>
+        BuildText(start, length, withMap: false).Text;
 
     /// <summary>
     /// Returns the line text plus a char-index-to-cell-index map for search highlighting.
@@ -75,18 +49,26 @@ public sealed class TerminalLine
     /// </summary>
     public (string Text, int[] CellAtChar) GetTextWithCells(int start = 0, int length = -1)
     {
-        if (length < 0) length = Cells.Length - start;
-        int end = Math.Min(Cells.Length, start + length);
-        var sb = new StringBuilder(end - start);
-        var map = new List<int>(end - start);
+        var (text, map) = BuildText(start, length, withMap: true);
+        return (text, map ?? Array.Empty<int>());
+    }
 
-        for (int i = start; i < end; i++)
+    private (string Text, int[]? CellAtChar) BuildText(int start, int length, bool withMap)
+    {
+        if (length < 0) length = Cells.Length - start;
+        int end = Math.Min(Cells.Length, Math.Max(start, start + length));
+        var sb = new StringBuilder(Math.Max(0, end - start));
+        var map = withMap ? new List<int>(Math.Max(0, end - start)) : null;
+
+        for (int i = Math.Max(0, start); i < end; i++)
         {
             var cell = Cells[i];
             if ((cell.Flags & CellFlags.WideTail) != 0) continue;
+            if ((cell.Flags & CellFlags.ReflowPadding) != 0) continue;
+
             int rune = cell.Rune == 0 ? ' ' : cell.Rune;
             string text;
-            if (rune > 0 && rune <= 0x10FFFF && !char.IsSurrogate((char)Math.Min(rune, 0xFFFF)))
+            if (rune > 0 && rune <= 0x10FFFF && (rune < 0xD800 || rune > 0xDFFF))
             {
                 text = char.ConvertFromUtf32(rune);
             }
@@ -96,19 +78,27 @@ public sealed class TerminalLine
             }
 
             sb.Append(text);
-            for (int n = 0; n < text.Length; n++) map.Add(i);
+            if (map is not null)
+            {
+                for (int n = 0; n < text.Length; n++) map.Add(i);
+            }
 
             if (cell.Combining is not null)
             {
                 sb.Append(cell.Combining);
-                for (int n = 0; n < cell.Combining.Length; n++) map.Add(i);
+                if (map is not null)
+                {
+                    for (int n = 0; n < cell.Combining.Length; n++) map.Add(i);
+                }
             }
         }
 
+        // Both accessors trim trailing spaces only, so a search hit and the
+        // rendered text agree on the same string.
         int textLength = sb.Length;
         while (textLength > 0 && sb[textLength - 1] == ' ') textLength--;
         string value = sb.ToString(0, textLength);
-        if (map.Count > textLength) map.RemoveRange(textLength, map.Count - textLength);
-        return (value, map.ToArray());
+        if (map is not null && map.Count > textLength) map.RemoveRange(textLength, map.Count - textLength);
+        return (value, map?.ToArray());
     }
 }

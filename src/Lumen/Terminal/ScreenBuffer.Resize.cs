@@ -240,6 +240,33 @@ public sealed partial class ScreenBuffer
             return;
         }
 
+        if (!_altActive)
+        {
+            // Give up empty rows at the bottom before pushing content into the
+            // scrollback, so shrinking the window with a cursor near the top does
+            // not hide real output while blank space stays on screen.
+            int removable = 0;
+            for (int r = oldRows - 1; r > CursorRow && removable < oldRows - newRows; r--)
+            {
+                if (!IsBlankLine(_main[r])) break;
+                removable++;
+            }
+
+            if (removable > 0)
+            {
+                _main = TrimBottom(_main, removable);
+                _alt = TrimBottom(_alt, removable);
+                oldRows -= removable;
+            }
+        }
+
+        if (oldRows <= newRows)
+        {
+            _main = ExpandRows(_main, newRows);
+            _alt = ExpandRows(_alt, newRows);
+            return;
+        }
+
         int drop = oldRows - newRows;
         for (int i = 0; i < drop; i++)
         {
@@ -249,15 +276,28 @@ public sealed partial class ScreenBuffer
         _main = TakeBottomRows(_main, newRows);
         _alt = TakeBottomRows(_alt, newRows);
 
-        if (_altActive)
+        CursorRow = Math.Max(0, CursorRow - drop);
+        _savedMain.Row = Math.Max(0, _savedMain.Row - drop);
+    }
+
+    private static TerminalLine[] TrimBottom(TerminalLine[] source, int count)
+    {
+        int length = Math.Max(1, source.Length - count);
+        var result = new TerminalLine[length];
+        Array.Copy(source, result, Math.Min(length, source.Length));
+        return result;
+    }
+
+    private static bool IsBlankLine(TerminalLine line)
+    {
+        if (line.Wrapped) return false;
+        foreach (var cell in line.Cells)
         {
-            CursorRow = Math.Max(0, CursorRow - drop);
-            _savedMain.Row = Math.Max(0, _savedMain.Row - drop);
+            if ((cell.Flags & (CellFlags.WideTail | CellFlags.ReflowPadding)) != 0) continue;
+            if (cell.Rune != ' ' && cell.Rune != 0) return false;
+            if (cell.Fg != 0 || cell.Bg != 0 || cell.Combining is not null) return false;
         }
-        else
-        {
-            CursorRow = Math.Max(0, CursorRow - drop);
-        }
+        return true;
     }
 
     private static TerminalLine[] ExpandRows(TerminalLine[] source, int rows)

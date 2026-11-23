@@ -58,26 +58,49 @@ public static class TerminalReflow
         int groupStart = result.Lines.Count;
         bool cursorInGroup = cursorLine >= start && cursorLine <= end;
 
-        int cursorOffset = 0;
-        if (cursorInGroup)
-        {
-            for (int line = start; line < cursorLine; line++)
-            {
-                cursorOffset += source[line].Cells.Length;
-            }
-            cursorOffset += Math.Min(cursorColumn, source[cursorLine].Cells.Length);
-        }
-
+        // Collect the logical line, dropping the blank cells that were only added
+        // because a wide glyph did not fit at an old right edge: re-laying them out
+        // would turn them into real spaces in the middle of CJK text.
         cells.Clear();
+        int cursorOffset = 0;
+        bool cursorSeen = false;
         for (int line = start; line <= end; line++)
         {
-            cells.AddRange(source[line].Cells);
+            var lineCells = source[line].Cells;
+            int limit = line == cursorLine ? Math.Min(cursorColumn, lineCells.Length) : -1;
+            for (int c = 0; c < lineCells.Length; c++)
+            {
+                if (c == limit)
+                {
+                    cursorOffset = cells.Count;
+                    cursorSeen = true;
+                }
+
+                var cell = lineCells[c];
+                if ((cell.Flags & CellFlags.ReflowPadding) != 0) continue;
+                cells.Add(cell);
+            }
+
+            if (line == cursorLine && !cursorSeen)
+            {
+                cursorOffset = cells.Count;
+                cursorSeen = true;
+            }
         }
 
         int endCell = cells.Count;
         while (endCell > 0 && IsBlank(cells[endCell - 1])) endCell--;
 
-        if (endCell == 0)
+        if (endCell == 0 && !cursorInGroup)
+        {
+            result.Lines.Add(new TerminalLine(columns));
+            return;
+        }
+
+        // The cursor may sit past the trimmed content (a shell prompt ends with a
+        // space); the layout has to cover it so the cursor is not pulled left.
+        int layoutEnd = Math.Max(endCell, cursorInGroup ? cursorOffset : 0);
+        if (layoutEnd == 0)
         {
             result.Lines.Add(new TerminalLine(columns));
             if (cursorInGroup)
@@ -89,11 +112,11 @@ public static class TerminalReflow
         }
 
         int position = 0;
-        while (position < endCell)
+        while (position < layoutEnd)
         {
             var line = new TerminalLine(columns);
             int column = 0;
-            while (position < endCell && column < columns)
+            while (position < layoutEnd && column < columns)
             {
                 var cell = cells[position];
                 bool wide = (cell.Flags & CellFlags.Wide) != 0;
@@ -104,13 +127,18 @@ public static class TerminalReflow
                     {
                         // A double-width glyph cannot straddle the right edge; pad
                         // this cell and retry the glyph at the start of the next line.
-                        line.Cells[column] = Cell.Empty;
+                        line.Cells[column] = new Cell
+                        {
+                            Rune = ' ',
+                            Flags = CellFlags.ReflowPadding
+                        };
                         column++;
                         break;
                     }
 
                     line.Cells[column] = cell;
-                    if (position + 1 < endCell)
+                    if (position + 1 < cells.Count &&
+                        (cells[position + 1].Flags & CellFlags.WideTail) != 0)
                     {
                         line.Cells[column + 1] = cells[position + 1];
                     }
@@ -134,20 +162,21 @@ public static class TerminalReflow
 
         if (cursorInGroup)
         {
-            int offset = Math.Clamp(cursorOffset, 0, endCell);
+            int offset = Math.Clamp(cursorOffset, 0, layoutEnd);
             // When the prompt ends exactly on a cell boundary, keep the cursor
             // on the last cell (pending-wrap semantics) instead of pushing it
             // onto an imaginary next line.
-            if (offset == endCell && endCell > 0 && endCell % columns == 0) offset = endCell - 1;
+            if (offset == layoutEnd && layoutEnd > 0 && layoutEnd % columns == 0) offset = layoutEnd - 1;
             result.CursorLine = groupStart + offset / columns;
             result.CursorColumn = offset % columns;
         }
     }
 
     private static bool IsBlank(Cell cell) =>
-        (cell.Rune == ' ' || cell.Rune == 0) &&
-        cell.Fg == 0 &&
-        cell.Bg == 0 &&
-        cell.Flags == CellFlags.None &&
-        cell.Combining is null;
+        (cell.Flags & CellFlags.ReflowPadding) != 0 ||
+        ((cell.Rune == ' ' || cell.Rune == 0) &&
+         cell.Fg == 0 &&
+         cell.Bg == 0 &&
+         cell.Flags == CellFlags.None &&
+         cell.Combining is null);
 }

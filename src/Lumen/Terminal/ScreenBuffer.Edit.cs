@@ -132,33 +132,46 @@ public sealed partial class ScreenBuffer
     public void ScrollUp(int count)
     {
         if (count <= 0) return;
+        // CSI 99999 S must not loop 99999 times nor flood the scrollback.
+        count = Math.Min(count, _scrollBottom - _scrollTop + 1);
         var screen = Screen;
         for (int n = 0; n < count; n++)
         {
             var removed = screen[_scrollTop];
-            if (!_altActive && _scrollTop == 0 && _scrollBottom == Rows - 1)
-            {
-                AddScrollback(removed);
-            }
+            bool keep = !_altActive && _scrollTop == 0 && _scrollBottom == Rows - 1;
+            if (keep) AddScrollback(removed);
             for (int r = _scrollTop; r < _scrollBottom; r++)
             {
                 screen[r] = screen[r + 1];
             }
-            screen[_scrollBottom] = new TerminalLine(Columns);
+
+            if (keep)
+            {
+                screen[_scrollBottom] = new TerminalLine(Columns);
+            }
+            else
+            {
+                // The evicted line is not kept, so reuse it instead of allocating.
+                removed.Clear();
+                screen[_scrollBottom] = removed;
+            }
         }
     }
 
     public void ScrollDown(int count)
     {
         if (count <= 0) return;
+        count = Math.Min(count, _scrollBottom - _scrollTop + 1);
         var screen = Screen;
         for (int n = 0; n < count; n++)
         {
+            var removed = screen[_scrollBottom];
             for (int r = _scrollBottom; r > _scrollTop; r--)
             {
                 screen[r] = screen[r - 1];
             }
-            screen[_scrollTop] = new TerminalLine(Columns);
+            removed.Clear();
+            screen[_scrollTop] = removed;
         }
     }
 
@@ -202,6 +215,10 @@ public sealed partial class ScreenBuffer
         if (InsertMode) InsertChars(width);
 
         var line = Screen[CursorRow];
+        // Never overwrite half of a wide character and leave its partner behind.
+        ClearCell(line, CursorCol);
+        if (width == 2 && CursorCol + 1 < Columns) ClearCell(line, CursorCol + 1);
+
         var cell = new Cell
         {
             Rune = codepoint,
@@ -242,13 +259,30 @@ public sealed partial class ScreenBuffer
         }
     }
 
+    private const int MaxCombiningChars = 32;
+
     private void AttachCombining(int codepoint)
     {
-        int col = Math.Clamp(CursorCol > 0 ? CursorCol - 1 : 0, 0, Columns - 1);
+        if (Columns <= 0) return;
         var line = Screen[CursorRow];
+
+        // After printing in the last column the cursor is in the pending-wrap
+        // state: the base character is still CursorCol, not CursorCol - 1.
+        int col = _pendingWrap ? CursorCol : CursorCol - 1;
+        col = Math.Clamp(col, 0, Columns - 1);
+
+        // A combining mark after a wide glyph belongs to its head cell, not to the
+        // invisible tail cell (where GetText would silently drop it).
+        if ((line.Cells[col].Flags & CellFlags.WideTail) != 0 && col > 0) col--;
+
         var cell = line.Cells[col];
-        string text = codepoint <= 0xFFFF ? ((char)codepoint).ToString() : char.ConvertFromUtf32(codepoint);
-        cell.Combining = (cell.Combining ?? "") + text;
+        string text = codepoint <= 0xFFFF
+            ? ((char)codepoint).ToString()
+            : char.ConvertFromUtf32(codepoint);
+        string combined = cell.Combining is null ? text : cell.Combining + text;
+        // Zalgo-style input must not grow a cell without bound.
+        if (combined.Length > MaxCombiningChars) return;
+        cell.Combining = combined;
         line.Cells[col] = cell;
     }
 
@@ -316,10 +350,65 @@ public sealed partial class ScreenBuffer
         var line = Screen[Math.Clamp(row, 0, Rows - 1)];
         start = Math.Clamp(start, 0, Columns);
         end = Math.Clamp(end, 0, Columns);
+        if (end <= start) return;
+
+        // Do not leave half of a wide character behind at either edge.
+        ClearCell(line, start);
+        ClearCell(line, end - 1);
+
         var blank = new Cell { Rune = ' ', Bg = _pen.Bg };
         for (int c = start; c < end; c++)
         {
             line.Cells[c] = blank;
+        }
+
+        // A fully erased line is no longer a wrapped continuation of the next one;
+        // keeping the flag would glue unrelated text together on the next reflow.
+        if (start == 0 && end == Columns) line.Wrapped = false;
+    }
+
+    /// <summary>Clears a cell together with the other half of a wide character.</summary>
+    private static void ClearCell(TerminalLine line, int col)
+    {
+        if (col < 0 || col >= line.Cells.Length) return;
+        var cell = line.Cells[col];
+        if ((cell.Flags & CellFlags.Wide) != 0 && col + 1 < line.Cells.Length &&
+            (line.Cells[col + 1].Flags & CellFlags.WideTail) != 0)
+        {
+            line.Cells[col + 1] = Cell.Empty;
+        }
+        else if ((cell.Flags & CellFlags.WideTail) != 0 && col > 0 &&
+                 (line.Cells[col - 1].Flags & CellFlags.Wide) != 0)
+        {
+            line.Cells[col - 1] = Cell.Empty;
+        }
+        line.Cells[col] = Cell.Empty;
+    }
+
+    /// <summary>
+    /// Shifts can split a wide glyph from its tail; blank whatever is orphaned so
+    /// the renderer never draws half a glyph or leaves a hole.
+    /// </summary>
+    private static void NormalizeWidePairs(TerminalLine line)
+    {
+        var cells = line.Cells;
+        for (int c = 0; c < cells.Length; c++)
+        {
+            if ((cells[c].Flags & CellFlags.Wide) != 0)
+            {
+                if (c + 1 >= cells.Length || (cells[c + 1].Flags & CellFlags.WideTail) == 0)
+                {
+                    cells[c] = Cell.Empty;
+                }
+                else
+                {
+                    c++;
+                }
+            }
+            else if ((cells[c].Flags & CellFlags.WideTail) != 0)
+            {
+                cells[c] = Cell.Empty;
+            }
         }
     }
 
@@ -334,6 +423,7 @@ public sealed partial class ScreenBuffer
         }
         var blank = new Cell { Rune = ' ', Bg = _pen.Bg };
         for (int c = CursorCol; c < CursorCol + count; c++) line.Cells[c] = blank;
+        NormalizeWidePairs(line);
         _pendingWrap = false;
     }
 
@@ -348,6 +438,7 @@ public sealed partial class ScreenBuffer
         }
         var blank = new Cell { Rune = ' ', Bg = _pen.Bg };
         for (int c = Columns - count; c < Columns; c++) line.Cells[c] = blank;
+        NormalizeWidePairs(line);
         _pendingWrap = false;
     }
 
