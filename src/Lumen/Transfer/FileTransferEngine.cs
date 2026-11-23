@@ -33,6 +33,7 @@ public static class FileTransferEngine
     private const int BlockSizeLarge = 1024;
     private const string DefaultFileName = "received.bin";
     private const string PartSuffix = ".part";
+    private const int MaxHeaderNameBytes = 100;
 
     private readonly record struct Packet(byte Sequence, byte[] Data, bool CrcValid);
 
@@ -311,7 +312,21 @@ public static class FileTransferEngine
                 await File.WriteAllBytesAsync(partPath, Array.Empty<byte>(), token).ConfigureAwait(false);
             }
 
+            // XMODEM carries no size, so the last block is padded with SUB bytes.
+            long padding = 0;
+            if (!ymodem)
+            {
+                padding = await TrimTrailingSubAsync(partPath, token).ConfigureAwait(false);
+            }
+
             File.Move(partPath, finalPath, overwrite: true);
+            if (padding > 0)
+            {
+                progress?.Report(new TransferProgress(
+                    received - padding, received - padding, blocks, retries,
+                    $"接收完成（已去掉 {padding} 字节填充）"));
+                return;
+            }
         }
         catch
         {
@@ -339,6 +354,45 @@ public static class FileTransferEngine
     {
         Directory.CreateDirectory(Path.GetDirectoryName(partPath) ?? ".");
         return new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.Read);
+    }
+
+    /// <summary>
+    /// XMODEM pads the last block with SUB (0x1A). Without a size field the only
+    /// way to recover the real file is to drop the trailing padding.
+    /// </summary>
+    private static async Task<long> TrimTrailingSubAsync(string path, CancellationToken token)
+    {
+        long length = new FileInfo(path).Length;
+        if (length == 0) return 0;
+
+        await using var stream = new FileStream(
+            path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var buffer = new byte[4096];
+        long end = length;
+        long trimmed = 0;
+
+        while (end > 0)
+        {
+            int chunk = (int)Math.Min(buffer.Length, end);
+            stream.Position = end - chunk;
+            int read = await stream.ReadAsync(buffer.AsMemory(0, chunk), token).ConfigureAwait(false);
+            if (read <= 0) break;
+
+            int index = read - 1;
+            while (index >= 0 && buffer[index] == SUB) index--;
+            if (index >= 0)
+            {
+                end = end - chunk + index + 1;
+                trimmed = length - end;
+                break;
+            }
+
+            end -= chunk;
+            trimmed = length - end;
+        }
+
+        if (trimmed > 0) stream.SetLength(end);
+        return trimmed;
     }
 
     private static void TryDelete(string path)
@@ -610,9 +664,16 @@ public static class FileTransferEngine
 
     private static byte[] BuildYmodemHeader(string path, long size)
     {
-        var header = new byte[128];
+        var header = new byte[BlockSizeSmall];
         var name = Encoding.UTF8.GetBytes(Path.GetFileName(path));
-        int nameLength = Math.Min(name.Length, 100);
+        int nameLength = Math.Min(name.Length, MaxHeaderNameBytes);
+        if (nameLength < name.Length)
+        {
+            // Never cut a multi-byte UTF-8 sequence in half: back off to the lead byte.
+            while (nameLength > 0 && (name[nameLength] & 0xC0) == 0x80) nameLength--;
+            if (nameLength == 0) nameLength = MaxHeaderNameBytes;
+        }
+
         Array.Copy(name, header, nameLength);
         int offset = nameLength;
         header[offset++] = 0;

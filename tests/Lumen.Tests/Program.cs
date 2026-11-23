@@ -455,6 +455,7 @@ void TransferRoundTrip(TransferProtocol protocol, int size, string name)
 }
 
 TransferRoundTrip(TransferProtocol.Xmodem, 512, "xmodem");
+TransferRoundTrip(TransferProtocol.Xmodem, 300, "xmodem padded");
 TransferRoundTrip(TransferProtocol.Xmodem1K, 2048, "xmodem-1k");
 TransferRoundTrip(TransferProtocol.XmodemChecksum, 512, "xmodem-checksum");
 TransferRoundTrip(TransferProtocol.Ymodem, 2500, "ymodem");
