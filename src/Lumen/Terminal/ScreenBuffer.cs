@@ -52,8 +52,10 @@ public sealed partial class ScreenBuffer
     public int ScrollBottom => _scrollBottom;
     public int ScrollbackLimit
     {
-        get => _scrollback.Capacity;
-        set => _scrollback.TrimTo(Math.Max(0, value));
+        get { lock (SyncRoot) return _scrollback.Capacity; }
+        // The feed thread mutates the ring buffer under SyncRoot, so trimming from
+        // the UI thread must take the same lock.
+        set { lock (SyncRoot) _scrollback.TrimTo(Math.Max(0, value)); }
     }
     public IReadOnlyList<TerminalLine> Scrollback => _scrollback;
     public int ScrollbackCount

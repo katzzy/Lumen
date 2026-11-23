@@ -6,67 +6,17 @@ public sealed partial class VtParser
 {
     private void SetModes(bool enabled)
     {
+        // ESC[?1000;1006h sets several modes at once; only acting on the first
+        // parameter leaves the mouse half configured.
         if (_prefix == '?')
         {
-            switch (Raw(0))
-            {
-                case 1:
-                    _b.AppCursorKeys = enabled;
-                    break;
-                case 3:
-                    _b.PreferredColumns = enabled ? 132 : 80;
-                    break;
-                case 6:
-                    _b.OriginMode = enabled;
-                    _b.SetCursor(0, 0);
-                    break;
-                case 7:
-                    _b.AutoWrap = enabled;
-                    break;
-                case 12:
-                    break;
-                case 25:
-                    _b.CursorVisible = enabled;
-                    break;
-                case 47:
-                case 1047:
-                    if (enabled) _b.EnterAltScreen(false);
-                    else _b.ExitAltScreen();
-                    break;
-                case 1048:
-                    if (enabled) _b.SaveCursor();
-                    else _b.RestoreCursor();
-                    break;
-                case 1049:
-                    if (enabled) _b.EnterAltScreen(true);
-                    else _b.ExitAltScreen();
-                    break;
-                case 2004:
-                    _b.BracketedPaste = enabled;
-                    break;
-                case 9:
-                    _b.MouseTracking = enabled ? MouseTrackingMode.X10 : MouseTrackingMode.None;
-                    break;
-                case 1000:
-                    _b.MouseTracking = enabled ? MouseTrackingMode.Normal : MouseTrackingMode.None;
-                    break;
-                case 1002:
-                    _b.MouseTracking = enabled ? MouseTrackingMode.Button : MouseTrackingMode.None;
-                    break;
-                case 1003:
-                    _b.MouseTracking = enabled ? MouseTrackingMode.AnyEvent : MouseTrackingMode.None;
-                    break;
-                case 1005:
-                    _b.MouseEncoding = enabled ? MouseEncodingMode.Utf8 : MouseEncodingMode.Default;
-                    break;
-                case 1006:
-                    _b.MouseEncoding = enabled ? MouseEncodingMode.Sgr : MouseEncodingMode.Default;
-                    break;
-            }
+            for (int i = 0; i < _paramCount; i++) SetPrivateMode(Raw(i), enabled);
+            return;
         }
-        else
+
+        for (int i = 0; i < _paramCount; i++)
         {
-            switch (Raw(0))
+            switch (Raw(i))
             {
                 case 4:
                     _b.InsertMode = enabled;
@@ -75,6 +25,67 @@ public sealed partial class VtParser
                     _b.NewLineMode = enabled;
                     break;
             }
+        }
+    }
+
+    private void SetPrivateMode(int mode, bool enabled)
+    {
+        switch (mode)
+        {
+            case 1:
+                _b.AppCursorKeys = enabled;
+                break;
+            case 3:
+                _b.PreferredColumns = enabled ? 132 : 80;
+                break;
+            case 6:
+                _b.OriginMode = enabled;
+                _b.SetCursor(0, 0);
+                break;
+            case 7:
+                _b.AutoWrap = enabled;
+                break;
+            case 12:
+                // Cursor blink is not tracked; accepted so the rest of the mode
+                // list in the same sequence still applies.
+                break;
+            case 25:
+                _b.CursorVisible = enabled;
+                break;
+            case 47:
+            case 1047:
+                if (enabled) _b.EnterAltScreen(false);
+                else _b.ExitAltScreen();
+                break;
+            case 1048:
+                if (enabled) _b.SaveCursor();
+                else _b.RestoreCursor();
+                break;
+            case 1049:
+                if (enabled) _b.EnterAltScreen(true);
+                else _b.ExitAltScreen();
+                break;
+            case 2004:
+                _b.BracketedPaste = enabled;
+                break;
+            case 9:
+                _b.MouseTracking = enabled ? MouseTrackingMode.X10 : MouseTrackingMode.None;
+                break;
+            case 1000:
+                _b.MouseTracking = enabled ? MouseTrackingMode.Normal : MouseTrackingMode.None;
+                break;
+            case 1002:
+                _b.MouseTracking = enabled ? MouseTrackingMode.Button : MouseTrackingMode.None;
+                break;
+            case 1003:
+                _b.MouseTracking = enabled ? MouseTrackingMode.AnyEvent : MouseTrackingMode.None;
+                break;
+            case 1005:
+                _b.MouseEncoding = enabled ? MouseEncodingMode.Utf8 : MouseEncodingMode.Default;
+                break;
+            case 1006:
+                _b.MouseEncoding = enabled ? MouseEncodingMode.Sgr : MouseEncodingMode.Default;
+                break;
         }
     }
 
@@ -88,6 +99,11 @@ public sealed partial class VtParser
         _b.CursorVisible = true;
         _b.MouseTracking = MouseTrackingMode.None;
         _b.MouseEncoding = MouseEncodingMode.Default;
+        // DECSTR also returns the character set and paste mode to their defaults.
+        _b.BracketedPaste = false;
+        _g0Special = false;
+        _g1Special = false;
+        _shiftOut = false;
         _b.SetScrollRegion(0, _b.Rows - 1);
         _b.SetCursor(0, 0);
     }
@@ -96,6 +112,10 @@ public sealed partial class VtParser
     {
         for (int i = 0; i < _paramCount; i++)
         {
+            // Only the first parameter of a ':'-joined group is a code; the rest
+            // are its sub-parameters (SGR 4:3, 38:2::r:g:b).
+            if (!IsGroupStart(i)) continue;
+
             int p = Raw(i);
             if (p < 0) p = 0;
             switch (p)
@@ -113,7 +133,18 @@ public sealed partial class VtParser
                     _b.PenFlags |= CellFlags.Italic;
                     break;
                 case 4:
-                    _b.PenFlags |= CellFlags.Underline;
+                    // 4:0 turns the underline off, 4:3/4:4/4:5 are styles we do
+                    // not render; none of them may be read as a separate code.
+                    if (GroupEnd(i) > i + 1)
+                    {
+                        int style = Raw(i + 1);
+                        if (style == 0) _b.PenFlags &= ~CellFlags.Underline;
+                        else _b.PenFlags |= CellFlags.Underline;
+                    }
+                    else
+                    {
+                        _b.PenFlags |= CellFlags.Underline;
+                    }
                     break;
                 case 5:
                 case 6:
@@ -185,15 +216,19 @@ public sealed partial class VtParser
         }
         if (mode == 2)
         {
-            int r = Math.Clamp(Raw(index + 2), 0, 255);
-            int g = Math.Clamp(Raw(index + 3), 0, 255);
-            int b = Math.Clamp(Raw(index + 4), 0, 255);
+            int first = index + 2;
+            // The colon form may carry a colour-space slot: 38:2::R:G:B.
+            bool colonForm = index + 1 < _paramCount && _paramGroup[index + 1] == _paramGroup[index];
+            if (colonForm && GroupEnd(index) - index >= 6) first = index + 3;
+
+            int r = Math.Clamp(Raw(first), 0, 255);
+            int g = Math.Clamp(Raw(first + 1), 0, 255);
+            int b = Math.Clamp(Raw(first + 2), 0, 255);
             uint color = TerminalPalette.Pack(r, g, b);
             if (foreground) _b.PenFg = color;
             else _b.PenBg = color;
-            return index + 4;
+            return first + 2;
         }
         return index;
     }
-
 }

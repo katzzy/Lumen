@@ -4,6 +4,16 @@ public sealed partial class ScreenBuffer
 {
     public void Resize(int columns, int rows)
     {
+        // The feed thread parses into the same arrays; resize from the UI thread
+        // must not race with ScrollUp/AddScrollback or corrupt the ring buffer.
+        lock (SyncRoot)
+        {
+            ResizeCore(columns, rows);
+        }
+    }
+
+    private void ResizeCore(int columns, int rows)
+    {
         columns = Math.Max(2, columns);
         rows = Math.Max(2, rows);
         if (columns == Columns && rows == Rows) return;
@@ -104,19 +114,30 @@ public sealed partial class ScreenBuffer
     /// </summary>
     public void ReflowAll()
     {
-        if (!NeedsFullReflow) return;
-        var job = CreateReflowJob();
-        if (job is null)
+        lock (SyncRoot)
         {
-            NeedsFullReflow = false;
-            return;
-        }
+            if (!NeedsFullReflow) return;
+            var job = CreateReflowJobCore();
+            if (job is null)
+            {
+                NeedsFullReflow = false;
+                return;
+            }
 
-        var result = TerminalReflow.Reflow(job.Source, Columns, job.CursorLine, job.CursorColumn);
-        ApplyReflow(job, result);
+            var result = TerminalReflow.Reflow(job.Source, Columns, job.CursorLine, job.CursorColumn);
+            ApplyReflowCore(job, result);
+        }
     }
 
     public ReflowJob? CreateReflowJob()
+    {
+        lock (SyncRoot)
+        {
+            return CreateReflowJobCore();
+        }
+    }
+
+    private ReflowJob? CreateReflowJobCore()
     {
         if (!NeedsFullReflow || _altActive) return null;
 
@@ -138,13 +159,30 @@ public sealed partial class ScreenBuffer
             ComputeSignature());
     }
 
-    public bool IsReflowJobValid(ReflowJob job) =>
+    public bool IsReflowJobValid(ReflowJob job)
+    {
+        lock (SyncRoot)
+        {
+            return IsReflowJobValidCore(job);
+        }
+    }
+
+    private bool IsReflowJobValidCore(ReflowJob job) =>
         !_altActive && job.Columns == Columns && job.Rows == Rows && job.Signature == ComputeSignature();
 
     public void ApplyReflow(ReflowJob job, ReflowResult result)
     {
-        if (!IsReflowJobValid(job)) return;
+        // Validating and applying under one lock keeps a stale job (buffer changed
+        // while the reflow ran) from overwriting newer content.
+        lock (SyncRoot)
+        {
+            if (!IsReflowJobValidCore(job)) return;
+            ApplyReflowCore(job, result);
+        }
+    }
 
+    private void ApplyReflowCore(ReflowJob job, ReflowResult result)
+    {
         int start = Math.Max(0, result.Lines.Count - Rows);
         _scrollback.Clear();
         for (int i = 0; i < start; i++) _scrollback.Add(result.Lines[i]);

@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Input;
 using Lumen.Models;
+using Lumen.Serial;
 using Lumen.Services;
 using Lumen.Transfer;
 
@@ -36,6 +37,8 @@ public sealed class TerminalSession : IDisposable
     private CancellationTokenSource? _scriptCts;
     private int _scriptRunning;
     private volatile bool _inputLocked;
+    /// <summary>Device answers produced while parsing; guarded by _buffer.SyncRoot.</summary>
+    private readonly List<string> _pendingResponses = new();
 
     public TerminalSession(SessionProfile profile, ITerminalTransport transport, AppSettings settings)
     {
@@ -59,7 +62,12 @@ public sealed class TerminalSession : IDisposable
                 if (!_disposed) TitleChanged?.Invoke();
             }, null);
         };
-        _parser.Response = text => SendText(text);
+        _parser.Response = text =>
+        {
+            // Parsing runs under the buffer lock; queueing here keeps a blocked
+            // RTS/CTS write from freezing rendering and GetDisplayLine.
+            _pendingResponses.Add(text);
+        };
 
         Automation = new AutomationRuntime
         {
@@ -74,6 +82,7 @@ public sealed class TerminalSession : IDisposable
         _transport.DataReceived += OnDataReceived;
         _transport.Disconnected += OnDisconnected;
         _transport.Reconnected += OnReconnected;
+        _log.Faulted += message => InjectSystem(message, true);
     }
 
     public SessionProfile Profile => _profile;
@@ -218,6 +227,8 @@ public sealed class TerminalSession : IDisposable
                 MaybeAutoPage();
             }
 
+            FlushParserResponses();
+
             if (detected is not null)
             {
                 _ui.Post(_ =>
@@ -241,6 +252,25 @@ public sealed class TerminalSession : IDisposable
             _updateScheduled = 0;
             if (!_disposed) Updated?.Invoke();
         }, null);
+    }
+
+    /// <summary>
+    /// Sends the answers the parser produced (DA, DSR, ...) after the buffer lock
+    /// is released, so the transport write never blocks the render thread.
+    /// </summary>
+    private void FlushParserResponses()
+    {
+        string? responses = null;
+        lock (_buffer.SyncRoot)
+        {
+            if (_pendingResponses.Count > 0)
+            {
+                responses = string.Concat(_pendingResponses);
+                _pendingResponses.Clear();
+            }
+        }
+
+        if (!string.IsNullOrEmpty(responses)) SendTextCore(responses, logTransmit: false);
     }
 
     private VendorProfile? TryDetectVendor(string text)
@@ -391,7 +421,9 @@ public sealed class TerminalSession : IDisposable
         }
         catch (Exception ex)
         {
-            HandleDisconnected(ex.Message);
+            // Writes originate on the IO, paste and script threads; the disconnect
+            // handling mutates UI state, so marshal it instead of running it here.
+            _ui.Post(_ => HandleDisconnected(ex.Message), null);
             return false;
         }
     }
@@ -406,7 +438,7 @@ public sealed class TerminalSession : IDisposable
         }
         catch (Exception ex)
         {
-            HandleDisconnected(ex.Message);
+            _ui.Post(_ => HandleDisconnected(ex.Message), null);
             return false;
         }
     }
@@ -599,6 +631,25 @@ public sealed class TerminalSession : IDisposable
     public void SetDtr(bool enabled) => _transport.SetDtr(enabled);
     public void SetRts(bool enabled) => _transport.SetRts(enabled);
 
+    /// <summary>
+    /// Copies the fields a live session can honour without reconnecting. Everything
+    /// else (port, baud, encoding, init commands) takes effect on reconnect.
+    /// </summary>
+    public void ApplyLiveSettings(SessionProfile updated)
+    {
+        ArgumentNullException.ThrowIfNull(updated);
+        _profile.Name = updated.Name;
+        _profile.LogDirectory = updated.LogDirectory;
+        _profile.RawLog = updated.RawLog;
+        _profile.AutoLog = updated.AutoLog;
+        _profile.AutoReconnect = updated.AutoReconnect;
+        _profile.TransportKind = updated.TransportKind;
+        _profile.PipeName = updated.PipeName;
+        _profile.TerminalColumns = updated.TerminalColumns;
+        _profile.Serial.BreakDurationMs = updated.Serial.BreakDurationMs;
+        if (_transport is SerialConnection serial) serial.SetAutoReconnect(updated.AutoReconnect);
+    }
+
     public Task<bool> PasteAsync(string text, int lineDelayMs) =>
         PasteAsync(text, lineDelayMs, 0, waitForEcho: false, echoTimeoutMs: 3000);
 
@@ -764,6 +815,8 @@ public sealed class TerminalSession : IDisposable
         lock (_buffer.SyncRoot)
         {
             _parser.Parse($"\r\n\x1b[38;2;{color}m[Lumen] {message}\x1b[0m\r\n");
+            // Local injection never needs to answer the device.
+            _pendingResponses.Clear();
         }
         PostUpdated();
     }
@@ -774,6 +827,7 @@ public sealed class TerminalSession : IDisposable
         lock (_buffer.SyncRoot)
         {
             _parser.Parse(escapeSequence);
+            _pendingResponses.Clear();
         }
         PostUpdated();
     }

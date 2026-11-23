@@ -16,7 +16,21 @@ public sealed partial class VtParser
             _state = State.OscEsc;
             return;
         }
-        if (_osc.Length < 8192) _osc.Append(ch);
+        if (ch == '\x18' || ch == '\x1a')
+        {
+            // CAN/SUB abort the string immediately, as the ECMA-48 grammar says.
+            AbortString();
+            _state = State.Ground;
+            return;
+        }
+        if (_osc.Length >= MaxStringLength)
+        {
+            // A runaway string would otherwise swallow all later output.
+            AbortString();
+            _state = State.Ground;
+            return;
+        }
+        _osc.Append(ch);
     }
 
     private void DispatchOsc()

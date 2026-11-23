@@ -22,7 +22,10 @@ public sealed partial class VtParser
 
     private readonly ScreenBuffer _b;
     private readonly int[] _params = new int[32];
+    /// <summary>Group id per parameter: parameters joined by ':' share one group.</summary>
+    private readonly int[] _paramGroup = new int[32];
     private int _paramCount;
+    private int _paramGroupCount;
     private char _prefix;
     private char _intermediate;
     private char _charsetTarget;
@@ -33,6 +36,8 @@ public sealed partial class VtParser
     private bool _shiftOut;
     private int _pendingHigh;
     private int _lastRune = ' ';
+    /// <summary>Longest accepted OSC/DCS/APC payload before the string is dropped.</summary>
+    private const int MaxStringLength = 8192;
 
     public VtParser(ScreenBuffer buffer)
     {
@@ -74,19 +79,36 @@ public sealed partial class VtParser
                     OscChar(ch);
                     break;
                 case State.OscEsc:
-                    if (ch == '\\') DispatchOsc();
-                    else
+                    if (ch == '\\')
                     {
-                        if (_osc.Length < 8192) _osc.Append('\x1b').Append(ch);
-                        _state = State.Osc;
+                        DispatchOsc();
+                        break;
                     }
+                    // ESC followed by anything else terminates the string: the
+                    // escape byte belongs to a new sequence, not to the payload.
+                    AbortString();
+                    EnterEscape();
+                    EscapeChar(ch);
                     break;
                 case State.DcsIgnore:
-                    if (ch == '\x1b') _state = State.DcsEsc;
+                    if (ch == '\x18' || ch == '\x1a')
+                    {
+                        AbortString();
+                        _state = State.Ground;
+                    }
+                    else if (ch == '\x1b') _state = State.DcsEsc;
                     else if (ch == '\a') _state = State.Ground;
                     break;
                 case State.DcsEsc:
-                    _state = ch == '\\' ? State.Ground : State.DcsIgnore;
+                    if (ch == '\x18' || ch == '\x1a')
+                    {
+                        AbortString();
+                        _state = State.Ground;
+                    }
+                    else
+                    {
+                        _state = ch == '\\' ? State.Ground : State.DcsIgnore;
+                    }
                     break;
                 case State.Charset:
                     if (_charsetTarget == '(') _g0Special = ch == '0';
@@ -223,6 +245,12 @@ public sealed partial class VtParser
         _osc.Clear();
     }
 
+    /// <summary>Drops an unterminated string so one stray byte cannot freeze output.</summary>
+    private void AbortString()
+    {
+        _osc.Clear();
+    }
+
     private void EscapeChar(char ch)
     {
         switch (ch)
@@ -235,7 +263,13 @@ public sealed partial class VtParser
                 _osc.Clear();
                 return;
             case 'P':
+            case 'X':
+            case '^':
+            case '_':
+                // DCS, SOS, PM and APC all carry an opaque payload that must be
+                // ignored instead of being printed as text.
                 _state = State.DcsIgnore;
+                _osc.Clear();
                 return;
             case '(':
             case ')':
@@ -319,6 +353,8 @@ public sealed partial class VtParser
         _state = State.CsiEntry;
         _paramCount = 1;
         _params[0] = -1;
+        _paramGroupCount = 0;
+        _paramGroup[0] = 0;
         _prefix = '\0';
         _intermediate = '\0';
     }
@@ -376,6 +412,10 @@ public sealed partial class VtParser
                 _state = State.CsiParam;
                 if (_paramCount < _params.Length)
                 {
+                    // ';' starts a new parameter, ':' keeps adding sub-parameters
+                    // to the current one (SGR 4:3, 38:2::r:g:b, ...).
+                    if (ch == ';') _paramGroupCount++;
+                    _paramGroup[_paramCount] = _paramGroupCount;
                     _params[_paramCount++] = -1;
                 }
             }
@@ -403,8 +443,51 @@ public sealed partial class VtParser
         return v <= 0 ? fallback : v;
     }
 
+    /// <summary>
+    /// Rejects sequences whose private prefix or intermediate byte this parser
+    /// does not implement. Without this, ESC[&gt;4;2m would be applied as SGR 4;2
+    /// and ESC[?u would restore the cursor.
+    /// </summary>
+    private bool IsRecognizedCsi(char final)
+    {
+        if (_intermediate != '\0')
+        {
+            return final switch
+            {
+                'p' => _intermediate == '!',   // DECSTR
+                'q' => _intermediate == ' ',   // DECSCUSR
+                _ => false
+            };
+        }
+
+        if (_prefix != '\0')
+        {
+            return _prefix switch
+            {
+                '?' => final is 'h' or 'l' or 'J' or 'K' or 'c',
+                '>' => final == 'c',
+                _ => false
+            };
+        }
+
+        return true;
+    }
+
+    private bool IsGroupStart(int index) => index == 0 || _paramGroup[index] != _paramGroup[index - 1];
+
+    /// <summary>Index just past the colon-joined parameters of this group.</summary>
+    private int GroupEnd(int index)
+    {
+        int group = _paramGroup[index];
+        int next = index + 1;
+        while (next < _paramCount && _paramGroup[next] == group) next++;
+        return next;
+    }
+
     private void DispatchCsi(char final)
     {
+        if (!IsRecognizedCsi(final)) return;
+
         switch (final)
         {
             case 'A':
@@ -484,8 +567,16 @@ public sealed partial class VtParser
                 }
                 break;
             case 'c':
-                if (_prefix == '>') Response?.Invoke("\x1b[>0;276;0c");
-                else Response?.Invoke("\x1b[?1;2c");
+                // ESC[?1;2c is itself a CSI ? ... c reply. Answering it makes a
+                // loopback/echoed line bounce the reply back and forth forever.
+                if (_prefix == '>')
+                {
+                    Response?.Invoke("\x1b[>0;276;0c");
+                }
+                else if (_prefix == '\0' && Raw(0) <= 0)
+                {
+                    Response?.Invoke("\x1b[?1;2c");
+                }
                 break;
             case 'd':
                 {
@@ -511,7 +602,12 @@ public sealed partial class VtParser
                 break;
             case 'n':
                 if (Raw(0) == 5) Response?.Invoke("\x1b[0n");
-                else if (Raw(0) == 6) Response?.Invoke($"\x1b[{_b.CursorRow + 1};{_b.CursorCol + 1}R");
+                else if (Raw(0) == 6)
+                {
+                    // With origin mode the report is relative to the scrolling region.
+                    int row = _b.OriginMode ? _b.CursorRow - _b.ScrollTop : _b.CursorRow;
+                    Response?.Invoke($"\x1b[{row + 1};{_b.CursorCol + 1}R");
+                }
                 break;
             case 'q':
                 if (_intermediate == ' ')
