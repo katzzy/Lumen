@@ -21,6 +21,13 @@ internal sealed class Win32SerialPort : IDisposable
 
     private static readonly IntPtr InvalidHandleValue = new(-1);
 
+    private const uint SetupQueueBytes = 65536;
+    private const uint ReadTimeoutMs = 30;
+    private const uint WriteTimeoutMs = 800;
+    private const int IdlePollSleepMs = 4;
+    private const int IdlePollsBeforeProbe = 50;
+    private const int DisposeJoinTimeoutMs = 800;
+
     private IntPtr _handle = InvalidHandleValue;
     private Thread? _readThread;
     private volatile bool _running;
@@ -28,6 +35,12 @@ internal sealed class Win32SerialPort : IDisposable
     private readonly object _stateLock = new();
     private bool _dtr = true;
     private bool _rts = true;
+
+    /// <summary>
+    /// Set when Dispose gives up waiting for the read thread: the handle is then
+    /// closed by the read thread itself so a recycled handle value is never used.
+    /// </summary>
+    private bool _closePending;
 
     public event Action<ReadOnlyMemory<byte>>? DataReceived;
     public event Action<string>? Faulted;
@@ -43,9 +56,6 @@ internal sealed class Win32SerialPort : IDisposable
         }
     }
 
-    public long BytesReceived { get; private set; }
-    public long BytesSent { get; private set; }
-
     public void Open(SerialConfig config)
     {
         var name = config.PortName.Trim();
@@ -53,6 +63,14 @@ internal sealed class Win32SerialPort : IDisposable
         if (!name.StartsWith("COM", StringComparison.OrdinalIgnoreCase))
         {
             throw new SerialException($"无效的串口名称：{config.PortName}");
+        }
+
+        lock (_stateLock)
+        {
+            if (_handle != InvalidHandleValue && _handle != IntPtr.Zero)
+            {
+                throw new SerialException($"{name} 已经打开，请先关闭再重新打开。");
+            }
         }
 
         var handle = CreateFile(
@@ -72,7 +90,10 @@ internal sealed class Win32SerialPort : IDisposable
 
         try
         {
-            SetupComm(handle, 65536, 65536);
+            if (!SetupComm(handle, SetupQueueBytes, SetupQueueBytes))
+            {
+                App.LogError("serial setup", new Win32Exception(Marshal.GetLastWin32Error()));
+            }
 
             var dcb = new Dcb { DCBlength = (uint)Marshal.SizeOf<Dcb>() };
             if (!GetCommState(handle, ref dcb))
@@ -113,22 +134,31 @@ internal sealed class Win32SerialPort : IDisposable
 
             var timeouts = new CommTimeouts
             {
-                ReadIntervalTimeout = 30,
+                ReadIntervalTimeout = ReadTimeoutMs,
                 ReadTotalTimeoutMultiplier = 0,
-                ReadTotalTimeoutConstant = 30,
+                ReadTotalTimeoutConstant = ReadTimeoutMs,
                 WriteTotalTimeoutMultiplier = 0,
-                WriteTotalTimeoutConstant = 800
+                WriteTotalTimeoutConstant = WriteTimeoutMs
             };
             if (!SetCommTimeouts(handle, ref timeouts))
             {
                 throw new SerialException($"无法设置 {name} 的读写超时。", new Win32Exception(Marshal.GetLastWin32Error()));
             }
 
-            PurgeComm(handle, PurgeRxClear | PurgeTxClear);
-            EscapeCommFunction(handle, config.Dtr ? SetDtrFunc : ClearDtrFunc);
+            if (!PurgeComm(handle, PurgeRxClear | PurgeTxClear))
+            {
+                App.LogError("serial purge", new Win32Exception(Marshal.GetLastWin32Error()));
+            }
+            if (!EscapeCommFunction(handle, config.Dtr ? SetDtrFunc : ClearDtrFunc))
+            {
+                App.LogError("serial dtr", new Win32Exception(Marshal.GetLastWin32Error()));
+            }
             if (config.FlowControl != SerialFlowControl.RtsCts)
             {
-                EscapeCommFunction(handle, config.Rts ? SetRtsFunc : ClearRtsFunc);
+                if (!EscapeCommFunction(handle, config.Rts ? SetRtsFunc : ClearRtsFunc))
+                {
+                    App.LogError("serial rts", new Win32Exception(Marshal.GetLastWin32Error()));
+                }
             }
 
             lock (_stateLock)
@@ -157,60 +187,105 @@ internal sealed class Win32SerialPort : IDisposable
     {
         var buffer = new byte[8192];
         int idlePolls = 0;
-        while (_running)
+        try
         {
-            IntPtr handle;
-            lock (_stateLock) handle = _handle;
-            if (handle == InvalidHandleValue || handle == IntPtr.Zero) break;
+            while (_running)
+            {
+                IntPtr handle;
+                lock (_stateLock) handle = _handle;
+                if (handle == InvalidHandleValue || handle == IntPtr.Zero) break;
 
-            bool ok;
-            uint read;
-            try
-            {
-                ok = ReadFile(handle, buffer, (uint)buffer.Length, out read, IntPtr.Zero);
-            }
-            catch (Exception ex)
-            {
-                if (_running) Faulted?.Invoke(ex.Message);
-                break;
-            }
-
-            if (!ok)
-            {
-                if (!_running) break;
-                int err = Marshal.GetLastWin32Error();
-                Faulted?.Invoke(FriendlyError("串口", err));
-                break;
-            }
-
-            if (read == 0)
-            {
-                // An unplugged USB adapter may keep ReadFile returning 0 instead
-                // of failing. Probe the handle so auto-reconnect can kick in.
-                if (++idlePolls >= 50)
+                bool ok;
+                uint read;
+                try
                 {
-                    idlePolls = 0;
-                    if (!ClearCommError(handle, out _, out _))
-                    {
-                        int err = Marshal.GetLastWin32Error();
-                        if (_running) Faulted?.Invoke(FriendlyError("串口", err));
-                        break;
-                    }
+                    ok = ReadFile(handle, buffer, (uint)buffer.Length, out read, IntPtr.Zero);
                 }
-                Thread.Sleep(4);
-                continue;
-            }
+                catch (Exception ex)
+                {
+                    if (_running) RaiseFaulted(ex.Message);
+                    break;
+                }
 
-            idlePolls = 0;
-            BytesReceived += read;
-            try
-            {
-                DataReceived?.Invoke(new ReadOnlyMemory<byte>(buffer, 0, (int)read));
+                if (!ok)
+                {
+                    if (!_running) break;
+                    int err = Marshal.GetLastWin32Error();
+                    RaiseFaulted(FriendlyError("串口", err));
+                    break;
+                }
+
+                if (read == 0)
+                {
+                    // An unplugged USB adapter may keep ReadFile returning 0 instead
+                    // of failing. Probe the handle so auto-reconnect can kick in.
+                    if (++idlePolls >= IdlePollsBeforeProbe)
+                    {
+                        idlePolls = 0;
+                        if (!ClearCommError(handle, out _, out _))
+                        {
+                            int err = Marshal.GetLastWin32Error();
+                            if (_running) RaiseFaulted(FriendlyError("串口", err));
+                            break;
+                        }
+                    }
+                    Thread.Sleep(IdlePollSleepMs);
+                    continue;
+                }
+
+                idlePolls = 0;
+                try
+                {
+                    DataReceived?.Invoke(new ReadOnlyMemory<byte>(buffer, 0, (int)read));
+                }
+                catch
+                {
+                    // listener failures must not kill the read loop
+                }
             }
-            catch
-            {
-                // listener failures must not kill the read loop
-            }
+        }
+        finally
+        {
+            CloseHandleIfPending();
+        }
+    }
+
+    /// <summary>
+    /// Subscriber exceptions run on the bare read thread, so an unhandled one
+    /// would take the whole process down. Log and continue instead.
+    /// </summary>
+    private void RaiseFaulted(string message)
+    {
+        try
+        {
+            Faulted?.Invoke(message);
+        }
+        catch (Exception ex)
+        {
+            App.LogError("serial faulted handler", ex);
+        }
+    }
+
+    /// <summary>
+    /// Called from the read thread when Dispose timed out waiting for it. The
+    /// thread is the only remaining user of the handle, so it closes it.
+    /// </summary>
+    private void CloseHandleIfPending()
+    {
+        IntPtr handle;
+        bool close;
+        lock (_stateLock)
+        {
+            close = _closePending;
+            _closePending = false;
+            handle = _handle;
+            if (close) _handle = InvalidHandleValue;
+            _readThread = null;
+        }
+
+        if (close && handle != InvalidHandleValue && handle != IntPtr.Zero)
+        {
+            CloseHandle(handle);
         }
     }
 
@@ -247,7 +322,6 @@ internal sealed class Win32SerialPort : IDisposable
                     }
                     offset += (int)written;
                 }
-                BytesSent += length;
             }
         }
         finally
@@ -265,7 +339,10 @@ internal sealed class Win32SerialPort : IDisposable
         EscapeCommFunction(handle, SetBreakFunc);
         try
         {
-            await Task.Delay(Math.Clamp(durationMs, 10, 5000)).ConfigureAwait(false);
+            await Task.Delay(Math.Clamp(
+                durationMs,
+                SerialConfig.MinBreakDurationMs,
+                SerialConfig.MaxBreakDurationMs)).ConfigureAwait(false);
         }
         finally
         {
@@ -300,7 +377,7 @@ internal sealed class Win32SerialPort : IDisposable
 
     public bool SetBaudRate(int baudRate)
     {
-        if (baudRate < 300 || baudRate > 921600) return false;
+        if (baudRate < SerialConfig.MinBaudRate || baudRate > SerialConfig.MaxBaudRate) return false;
         lock (_writeLock)
         {
             IntPtr handle;
@@ -347,19 +424,34 @@ internal sealed class Win32SerialPort : IDisposable
             CancelIoEx(handle, IntPtr.Zero);
         }
 
-        if (thread is not null && thread.IsAlive)
+        // A writer may be inside WriteFile with this very handle; the barrier keeps
+        // it from touching a handle value that is about to be closed (and reused).
+        lock (_writeLock)
         {
-            thread.Join(800);
         }
 
+        if (thread is not null && thread.IsAlive)
+        {
+            thread.Join(DisposeJoinTimeoutMs);
+        }
+
+        bool readThreadAlive = thread is not null && thread.IsAlive;
         lock (_stateLock)
         {
+            if (readThreadAlive)
+            {
+                // Hand the close to the read thread; closing here could free the
+                // handle while ReadFile still runs on it.
+                _closePending = true;
+                return;
+            }
+
+            _readThread = null;
             if (_handle != InvalidHandleValue && _handle != IntPtr.Zero)
             {
                 CloseHandle(_handle);
             }
             _handle = InvalidHandleValue;
-            _readThread = null;
         }
     }
 

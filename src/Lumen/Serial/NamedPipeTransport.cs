@@ -10,6 +10,10 @@ namespace Lumen.Serial;
 /// </summary>
 public sealed class NamedPipeTransport : ITerminalTransport
 {
+    internal const string LocalPipePrefix = @"\\.\pipe\";
+    internal const string UncPipePrefix = @"\\?\pipe\";
+    internal const string SchemePrefix = "pipe:";
+
     private readonly string _pipeName;
     private NamedPipeClientStream? _stream;
     private CancellationTokenSource? _readCts;
@@ -41,9 +45,18 @@ public sealed class NamedPipeTransport : ITerminalTransport
     public static string NormalizePipeName(string? name)
     {
         var value = (name ?? "").Trim();
-        if (value.StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase)) value = value[9..];
-        else if (value.StartsWith(@"\\?\pipe\", StringComparison.OrdinalIgnoreCase)) value = value[10..];
-        else if (value.StartsWith("pipe:", StringComparison.OrdinalIgnoreCase)) value = value[5..];
+        if (value.StartsWith(LocalPipePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            value = value[LocalPipePrefix.Length..];
+        }
+        else if (value.StartsWith(UncPipePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            value = value[UncPipePrefix.Length..];
+        }
+        else if (value.StartsWith(SchemePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            value = value[SchemePrefix.Length..];
+        }
         return value.Trim('\\');
     }
 
@@ -206,15 +219,18 @@ public static class NamedPipeEnumerator
     {
         try
         {
-            return Directory.GetFiles(@"\\.\pipe\")
-                .Select(path => path.Length > 9 ? path[9..] : "")
+            return Directory.GetFiles(NamedPipeTransport.LocalPipePrefix)
+                .Select(path => path.Length > NamedPipeTransport.LocalPipePrefix.Length
+                    ? path[NamedPipeTransport.LocalPipePrefix.Length..]
+                    : "")
                 .Where(name => name.Length > 0 && !name.Contains('\\'))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
-        catch
+        catch (Exception ex)
         {
+            App.LogError("pipe enumeration", ex);
             return new List<string>();
         }
     }

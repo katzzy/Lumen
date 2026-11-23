@@ -54,24 +54,39 @@ public sealed class SerialConnection : ITerminalTransport
         }
 
         bool accepted;
+        Win32SerialPort? replaced;
         lock (_gate)
         {
             accepted = !_disposed;
+            replaced = _port;
             if (accepted)
             {
+                // A manual open supersedes any reconnect generation in flight.
+                _retryVersion++;
+                _reconnecting = false;
                 _port = port;
-                _isOpen = true;
+                _isOpen = port.IsOpen;
             }
         }
 
-        if (!accepted) ReleasePort(port);
+        if (!accepted)
+        {
+            ReleasePort(port);
+            return;
+        }
+
+        // A port left behind by a fault is released here instead of leaking a
+        // handle that keeps the COM port busy (CreateFile then fails with 5).
+        if (replaced is not null && !ReferenceEquals(replaced, port)) ReleasePort(replaced);
     }
 
     public void Write(ReadOnlySpan<byte> data)
     {
-        if (_disposed || !_isOpen) return;
+        if (_disposed) throw new ObjectDisposedException(nameof(SerialConnection));
         var port = CurrentPort();
-        if (port is null) return;
+        // Reporting the disconnect instead of dropping the bytes keeps callers
+        // (file transfer, paste) from believing the data reached the device.
+        if (port is null) throw new SerialException("串口未连接，无法发送数据。");
 
         try
         {
@@ -81,6 +96,7 @@ public sealed class SerialConnection : ITerminalTransport
         catch (Exception ex)
         {
             HandlePortFailure(port, ex.Message);
+            throw;
         }
     }
 
@@ -171,7 +187,9 @@ public sealed class SerialConnection : ITerminalTransport
     {
         var port = new Win32SerialPort();
         port.DataReceived += OnPortData;
-        port.Faulted += OnPortFaulted;
+        // Capture the port so a fault can be attributed to the instance that
+        // produced it: the connection may already hold a newer port by then.
+        port.Faulted += message => OnPortFaulted(port, message);
         return port;
     }
 
@@ -179,7 +197,6 @@ public sealed class SerialConnection : ITerminalTransport
     {
         if (port is null) return;
         port.DataReceived -= OnPortData;
-        port.Faulted -= OnPortFaulted;
         try
         {
             port.Dispose();
@@ -196,13 +213,15 @@ public sealed class SerialConnection : ITerminalTransport
         DataReceived?.Invoke(data);
     }
 
-    private void OnPortFaulted(string message)
+    private void OnPortFaulted(Win32SerialPort source, string message)
     {
         if (_disposed) return;
 
         lock (_gate)
         {
             if (_disposed) return;
+            // A fault from an already replaced port must not tear down the live one.
+            if (!ReferenceEquals(_port, source)) return;
             _isOpen = false;
         }
 
@@ -216,7 +235,7 @@ public sealed class SerialConnection : ITerminalTransport
         }
         else
         {
-            _ = Task.Run(() => TakeAndReleasePort());
+            _ = Task.Run(() => TakeAndReleasePort(source));
         }
     }
 
@@ -286,13 +305,15 @@ public sealed class SerialConnection : ITerminalTransport
                 }
 
                 bool accepted;
+                Win32SerialPort? replaced = null;
                 lock (_gate)
                 {
                     accepted = !_disposed && version == _retryVersion;
                     if (accepted)
                     {
+                        replaced = _port;
                         _port = port;
-                        _isOpen = true;
+                        _isOpen = port.IsOpen;
                         _reconnecting = false;
                     }
                 }
@@ -303,6 +324,7 @@ public sealed class SerialConnection : ITerminalTransport
                     return;
                 }
 
+                if (replaced is not null && !ReferenceEquals(replaced, port)) ReleasePort(replaced);
                 Reconnected?.Invoke();
                 return;
             }

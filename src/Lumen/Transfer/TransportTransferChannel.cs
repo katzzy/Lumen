@@ -35,7 +35,16 @@ public sealed class TransportTransferChannel : ITransferChannel, IDisposable
         token.ThrowIfCancellationRequested();
         if (_aborted) throw new IOException("文件传输已中止。");
         if (data.IsEmpty) return Task.CompletedTask;
-        _transport.Write(data.Span);
+        try
+        {
+            _transport.Write(data.Span);
+        }
+        catch (Exception ex) when (ex is not IOException)
+        {
+            // The transfer engine understands IO failures; a disconnected serial
+            // port must end the transfer instead of retrying for minutes.
+            throw new IOException(ex.Message, ex);
+        }
         return Task.CompletedTask;
     }
 
