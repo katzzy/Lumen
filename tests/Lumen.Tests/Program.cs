@@ -966,6 +966,64 @@ Check("cooldown accepts a plain value",
     AutomationTextParser.TryParseExpectRules("@expect cooldown=1000\nPassword: => admin", out var cooldownRules, out _) &&
     cooldownRules.Count == 1 && cooldownRules[0].CooldownMs == 1000);
 
+// JSON shape: enums by name plus a schema version, while old numeric files load.
+{
+    var shapeProfile = SessionProfile.CreateDefault("json shape");
+    shapeProfile.TransportKind = SessionTransportKind.NamedPipe;
+    shapeProfile.Serial.StopBits = SerialStopBits.OnePointFive;
+    string shapeJson = System.Text.Json.JsonSerializer.Serialize(
+        shapeProfile, Lumen.Services.JsonDefaults.Store);
+    Check("enums and schema are serialized by name",
+        shapeJson.Contains("\"transportKind\": \"namedPipe\"", StringComparison.Ordinal) &&
+        shapeJson.Contains("\"stopBits\": \"onePointFive\"", StringComparison.Ordinal) &&
+        shapeJson.Contains("\"schemaVersion\": 2", StringComparison.Ordinal),
+        shapeJson.Split('\n').FirstOrDefault() ?? "");
+
+    const string legacyJson =
+        "{\"id\":\"legacy-1\",\"name\":\"legacy\",\"transportKind\":1," +
+        "\"serial\":{\"portName\":\"COM3\",\"baudRate\":9600,\"stopBits\":1}}";
+    var legacyProfile = System.Text.Json.JsonSerializer.Deserialize<SessionProfile>(
+        legacyJson, Lumen.Services.JsonDefaults.Store)!;
+    legacyProfile.Normalize();
+    Check("legacy numeric enums still load",
+        legacyProfile.TransportKind == SessionTransportKind.NamedPipe &&
+        legacyProfile.Serial.StopBits == SerialStopBits.OnePointFive &&
+        legacyProfile.SchemaVersion == Lumen.Services.JsonDefaults.CurrentSchemaVersion,
+        $"{legacyProfile.TransportKind}/{legacyProfile.Serial.StopBits}/{legacyProfile.SchemaVersion}");
+}
+
+// Regex handling: one option set for validation and runtime, catastrophic patterns
+// rejected at import time, and Normalize disables rules that cannot run.
+Check("regex validation matches case-insensitively",
+    RegexFactory.TryCompile("error", out var compiledRule, out _) && compiledRule.IsMatch("ERROR"));
+Check("catastrophic regex rejected",
+    !RegexFactory.TryCompile("(a+)+$", out _, out string catastrophicError), catastrophicError);
+Check("invalid regex rejected",
+    !RegexFactory.TryCompile("[", out _, out _));
+
+var invalidRuleProfile = SessionProfile.CreateDefault("bad rules");
+invalidRuleProfile.ExpectRules.Add(new ExpectRule
+{
+    Pattern = "(a+)+$",
+    IsRegex = true,
+    Response = "x",
+    Enabled = true
+});
+invalidRuleProfile.HighlightRules.Add(new HighlightRule
+{
+    Pattern = "[",
+    IsRegex = true,
+    Color = "#00FF00",
+    Enabled = true
+});
+invalidRuleProfile.Normalize();
+Check("normalize disables rules that cannot run",
+    !invalidRuleProfile.ExpectRules[0].Enabled && !invalidRuleProfile.HighlightRules[0].Enabled,
+    $"{invalidRuleProfile.ExpectRules[0].Enabled}/{invalidRuleProfile.HighlightRules[0].Enabled}");
+Check("hex colour helper agrees", 
+    ColorText.IsHexColor("#A1b2C3") && !ColorText.IsHexColor("red") && !ColorText.IsHexColor(null));
+
+
 
 // Session input lock blocks every transmit path.
 var recording = new RecordingTransport();

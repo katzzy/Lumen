@@ -10,6 +10,9 @@ public sealed class AppSettings
     public const int MaxScrollbackLines = 100000;
     public const string DefaultFontFamily = "Consolas";
 
+    /// <summary>Version of the on-disk shape these settings were written with.</summary>
+    public int SchemaVersion { get; set; } = Services.JsonDefaults.CurrentSchemaVersion;
+
     public double FontSize { get; set; } = 14;
     public string FontFamily { get; set; } = DefaultFontFamily;
     public int ScrollbackLines { get; set; } = 10000;
@@ -27,6 +30,7 @@ public sealed class AppSettings
     /// </summary>
     public void Normalize()
     {
+        if (SchemaVersion <= 0) SchemaVersion = Services.JsonDefaults.CurrentSchemaVersion;
         FontSize = Math.Clamp(FontSize <= 0 ? 14 : FontSize, MinFontSize, MaxFontSize);
         FontFamily = string.IsNullOrWhiteSpace(FontFamily) ? DefaultFontFamily : FontFamily;
         ScrollbackLines = Math.Clamp(

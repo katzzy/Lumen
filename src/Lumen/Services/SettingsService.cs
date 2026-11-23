@@ -7,12 +7,7 @@ namespace Lumen.Services;
 
 public static class SettingsService
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true
-    };
+    private static JsonSerializerOptions JsonOptions => JsonDefaults.Settings;
 
     /// <summary>Non-null when the last load had to fall back to defaults.</summary>
     public static string? LoadWarning { get; private set; }

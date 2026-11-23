@@ -776,31 +776,16 @@ public static class AutomationTextParser
 
     private static bool ValidateRegex(string pattern, out string error)
     {
-        try
+        if (RegexFactory.TryCompile(pattern, out _, out string regexError))
         {
-            _ = new Regex(
-                pattern,
-                RegexOptions.CultureInvariant,
-                TimeSpan.FromMilliseconds(200));
             error = "";
             return true;
         }
-        catch (Exception ex)
-        {
-            error = $"正则无效：{ex.Message}";
-            return false;
-        }
+        error = $"正则无效：{regexError}";
+        return false;
     }
 
-    private static bool IsHexColor(string color)
-    {
-        if (color.Length != 7 || color[0] != '#') return false;
-        for (int i = 1; i < color.Length; i++)
-        {
-            if (!Uri.IsHexDigit(color[i])) return false;
-        }
-        return true;
-    }
+    private static bool IsHexColor(string color) => ColorText.IsHexColor(color);
 
     private static string[] SplitLines(string? text) =>
         (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');

@@ -544,17 +544,8 @@ public sealed class TerminalSession : IDisposable
         Regex? regex = null;
         if (isRegex)
         {
-            try
-            {
-                regex = new Regex(
-                    pattern,
-                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-                    TimeSpan.FromMilliseconds(200));
-            }
-            catch
-            {
-                return false;
-            }
+            if (!RegexFactory.TryCompile(pattern, out var compiled, out _)) return false;
+            regex = compiled;
         }
 
         long deadline = Environment.TickCount64 + Math.Clamp(timeoutMs, 100, 600000);

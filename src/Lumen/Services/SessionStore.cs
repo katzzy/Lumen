@@ -7,13 +7,7 @@ namespace Lumen.Services;
 
 public sealed class SessionStore
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
-        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
+    private static JsonSerializerOptions JsonOptions => JsonDefaults.Store;
 
     private readonly string _sessionsFile;
 

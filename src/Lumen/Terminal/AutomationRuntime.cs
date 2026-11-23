@@ -128,18 +128,12 @@ public sealed class AutomationRuntime : IDisposable
             Regex? regex = null;
             if (rule.IsRegex)
             {
-                try
+                if (!RegexFactory.TryCompile(rule.Pattern, out var compiled, out string regexError))
                 {
-                    regex = new Regex(
-                        rule.Pattern,
-                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-                        TimeSpan.FromMilliseconds(200));
-                }
-                catch (Exception ex)
-                {
-                    LastError = $"Expect 正则无效：{rule.Pattern}（{ex.Message}）";
+                    LastError = $"Expect 正则无效：{rule.Pattern}（{regexError}）";
                     continue;
                 }
+                regex = compiled;
             }
             compiledExpect.Add(new ExpectEntry { Rule = rule.Clone(), Regex = regex });
         }
@@ -147,21 +141,15 @@ public sealed class AutomationRuntime : IDisposable
         foreach (var rule in highlights ?? Enumerable.Empty<HighlightRule>())
         {
             if (!rule.Enabled || string.IsNullOrEmpty(rule.Pattern)) continue;
-            try
+            var pattern = rule.IsRegex ? rule.Pattern : Regex.Escape(rule.Pattern);
+            // Highlights run on the render thread; keep the per-row worst case
+            // small so a bad rule cannot freeze scrolling.
+            if (!RegexFactory.TryCompile(pattern, out var regex, out string highlightError, RegexFactory.HighlightTimeout))
             {
-                var pattern = rule.IsRegex ? rule.Pattern : Regex.Escape(rule.Pattern);
-                var regex = new Regex(
-                    pattern,
-                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-                    // Highlights run on the render thread; keep the per-row
-                    // worst case small so a bad rule cannot freeze scrolling.
-                    TimeSpan.FromMilliseconds(25));
-                compiledHighlights.Add(new HighlightPattern(regex, ParseColor(rule.Color), rule.Pattern));
+                LastError = $"高亮规则无效：{rule.Pattern}（{highlightError}）";
+                continue;
             }
-            catch (Exception ex)
-            {
-                LastError = $"高亮规则无效：{rule.Pattern}（{ex.Message}）";
-            }
+            compiledHighlights.Add(new HighlightPattern(regex, ParseColor(rule.Color), rule.Pattern));
         }
 
         lock (_gate)

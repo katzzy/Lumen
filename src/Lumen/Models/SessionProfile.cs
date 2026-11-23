@@ -20,6 +20,9 @@ public sealed class QuickCommand
 
 public sealed class SessionProfile
 {
+    /// <summary>Version of the on-disk shape this profile was written with.</summary>
+    public int SchemaVersion { get; set; } = Services.JsonDefaults.CurrentSchemaVersion;
+
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "新会话";
     public string Group { get; set; } = "默认分组";
@@ -117,6 +120,8 @@ public sealed class SessionProfile
     public void Normalize()
     {
         if (string.IsNullOrWhiteSpace(Id)) Id = Guid.NewGuid().ToString("N");
+        // Files without the field predate schema v2 (numeric enums, no field).
+        if (SchemaVersion <= 0) SchemaVersion = Services.JsonDefaults.CurrentSchemaVersion;
         if (string.IsNullOrWhiteSpace(Name)) Name = "未命名会话";
         if (string.IsNullOrWhiteSpace(Group)) Group = "默认分组";
         if (string.IsNullOrWhiteSpace(VendorId)) VendorId = "auto";
@@ -171,6 +176,13 @@ public sealed class SessionProfile
             rule.Pattern ??= "";
             rule.Response ??= "";
             rule.CooldownMs = Math.Clamp(rule.CooldownMs, 0, 60000);
+            // An imported file may carry a pattern the runtime cannot compile; a
+            // rule that never fires is worse than a visibly disabled one.
+            if (rule.Enabled && rule.IsRegex && rule.Pattern.Length > 0 &&
+                !RegexFactory.TryCompile(rule.Pattern, out _, out _))
+            {
+                rule.Enabled = false;
+            }
         }
 
         HighlightRules ??= new();
@@ -178,12 +190,14 @@ public sealed class SessionProfile
         foreach (var rule in HighlightRules)
         {
             rule.Pattern ??= "";
-            if (!IsHexColor(rule.Color)) rule.Color = "#F0B429";
+            if (!ColorText.IsHexColor(rule.Color)) rule.Color = "#F0B429";
+            if (rule.Enabled && rule.IsRegex && rule.Pattern.Length > 0 &&
+                !RegexFactory.TryCompile(rule.Pattern, out _, out _))
+            {
+                rule.Enabled = false;
+            }
         }
     }
-
-    private static bool IsHexColor(string? color) =>
-        color is { Length: 7 } && color[0] == '#' && color[1..].All(Uri.IsHexDigit);
 
     [JsonIgnore]
     public string DisplayPort => TransportKind == SessionTransportKind.NamedPipe
