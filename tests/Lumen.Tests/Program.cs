@@ -1069,6 +1069,30 @@ Check("hex colour helper agrees",
 
 
 
+// Expect rules must see the visible text, not the colour codes around it.
+{
+    var stripper = new VtTextStripper();
+    string first = stripper.Strip("logi");
+    string second = stripper.Strip("\x1b[32mn: ");
+    Check("stripper removes colour codes across chunks",
+        first == "logi" && second == "n: " && (first + second) == "login: ",
+        $"[{first}][{second}]");
+    Check("stripper removes osc payload",
+        stripper.Strip("\x1b]0;title\aok") == "ok", stripper.Strip("\x1b]0;title\aok"));
+    stripper.Reset();
+    Check("stripper handles a split sequence",
+        stripper.Strip("a\x1b[") == "a" && stripper.Strip("32mb") == "b");
+
+    var stripAutomation = new AutomationRuntime();
+    string stripResponse = "";
+    stripAutomation.SendText = text => stripResponse = text;
+    stripAutomation.Update(
+        new[] { new ExpectRule { Pattern = "login:", IsRegex = false, Response = "admin" } },
+        Array.Empty<HighlightRule>());
+    stripAutomation.Feed("logi\x1b[32mn: ");
+    Check("expect mode matches through colour codes", stripResponse == "admin\r", stripResponse);
+}
+
 // The transfer channel wakes a reader on arrival instead of counting one
 // semaphore signal per byte.
 {

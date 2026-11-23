@@ -47,6 +47,7 @@ public sealed class TerminalLine
         int end = Math.Min(Cells.Length, Math.Max(start, start + length));
         var sb = new StringBuilder(Math.Max(0, end - start));
         var map = withMap ? new List<int>(Math.Max(0, end - start)) : null;
+        Span<char> encoded = stackalloc char[2];
 
         for (int i = Math.Max(0, start); i < end; i++)
         {
@@ -55,20 +56,23 @@ public sealed class TerminalLine
             if ((cell.Flags & CellFlags.ReflowPadding) != 0) continue;
 
             int rune = cell.Rune == 0 ? ' ' : cell.Rune;
-            string text;
-            if (rune > 0 && rune <= 0x10FFFF && (rune < 0xD800 || rune > 0xDFFF))
+            // Encode into the reusable buffer instead of allocating a string per cell.
+            int written = 0;
+            if (rune > 0 && rune <= 0x10FFFF && (rune < 0xD800 || rune > 0xDFFF) &&
+                Rune.TryCreate(rune, out var runeValue) &&
+                runeValue.TryEncodeToUtf16(encoded, out written))
             {
-                text = char.ConvertFromUtf32(rune);
+                sb.Append(encoded[..written]);
             }
             else
             {
-                text = " ";
+                written = 1;
+                sb.Append(' ');
             }
 
-            sb.Append(text);
             if (map is not null)
             {
-                for (int n = 0; n < text.Length; n++) map.Add(i);
+                for (int n = 0; n < written; n++) map.Add(i);
             }
 
             if (cell.Combining is not null)

@@ -22,6 +22,11 @@ public sealed class TerminalSession : IDisposable
     private int _updateScheduled;
     private readonly LogService _log = new();
     private readonly StringBuilder _detectBuffer = new();
+    private int _detectScannedLength;
+    private const int DetectBufferChars = 16384;
+    private const int DetectRescanStep = 256;
+    private long _lastPagingCheckAt;
+    private const int PagingCheckIntervalMs = 250;
     private VendorProfile? _vendor;
     private bool _vendorDetectionDone;
     private bool _sawNonAscii;
@@ -214,7 +219,7 @@ public sealed class TerminalSession : IDisposable
                 int count = _decoder.GetChars(data.Span, chars, flush: false);
                 if (count <= 0) return;
                 var text = new string(chars, 0, count);
-                if (!_sawNonAscii && text.Any(c => c > 127)) _sawNonAscii = true;
+                if (!_sawNonAscii && ContainsNonAscii(text)) _sawNonAscii = true;
                 var detected = TryDetectVendor(text);
                 _log.Write(text);
                 lock (_echoLock)
@@ -275,6 +280,16 @@ public sealed class TerminalSession : IDisposable
         }, null);
     }
 
+    /// <summary>Plain loop instead of LINQ: this runs for every received chunk.</summary>
+    private static bool ContainsNonAscii(string text)
+    {
+        foreach (char ch in text)
+        {
+            if (ch > 127) return true;
+        }
+        return false;
+    }
+
     /// <summary>
     /// Sends the answers the parser produced (DA, DSR, ...) after the buffer lock
     /// is released, so the transport write never blocks the render thread.
@@ -297,12 +312,21 @@ public sealed class TerminalSession : IDisposable
     private VendorProfile? TryDetectVendor(string text)
     {
         if (_vendor is not null || _vendorDetectionDone) return null;
-        if (_detectBuffer.Length < 16384) _detectBuffer.Append(text);
+        if (_detectBuffer.Length < DetectBufferChars) _detectBuffer.Append(text);
+
+        // Re-running the whole catalog regex set for every 8 KB chunk is wasteful;
+        // only rescan once enough new text has collected.
+        if (_detectBuffer.Length - _detectScannedLength < DetectRescanStep)
+        {
+            if (_detectBuffer.Length >= DetectBufferChars) _vendorDetectionDone = true;
+            return null;
+        }
+        _detectScannedLength = _detectBuffer.Length;
 
         var vendor = VendorCatalog.Detect(_detectBuffer.ToString());
         if (vendor is null)
         {
-            if (_detectBuffer.Length >= 16384) _vendorDetectionDone = true;
+            if (_detectBuffer.Length >= DetectBufferChars) _vendorDetectionDone = true;
             return null;
         }
 
@@ -338,12 +362,27 @@ public sealed class TerminalSession : IDisposable
         var pattern = _vendor.PromptPattern;
         if (string.IsNullOrWhiteSpace(pattern)) return;
 
+        // GetText plus a regex per chunk is wasteful while the prompt has not had
+        // time to appear; checking a few times a second is enough.
+        long now = Environment.TickCount64;
+        if (now - _lastPagingCheckAt < PagingCheckIntervalMs) return;
+        _lastPagingCheckAt = now;
+
         var line = _buffer.GetScreenLine(_buffer.CursorRow).GetText().Trim();
         if (line.Length == 0) return;
 
         try
         {
-            if (!Regex.IsMatch(line, pattern)) return;
+            // The vendor prompt patterns are compile-time constants, so they are
+            // safe to cache implicitly here.
+            if (!Regex.IsMatch(
+                    line,
+                    pattern,
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+                    TimeSpan.FromMilliseconds(100)))
+            {
+                return;
+            }
         }
         catch
         {

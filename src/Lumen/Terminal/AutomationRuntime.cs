@@ -26,6 +26,8 @@ public sealed class AutomationRuntime : IDisposable
     private readonly record struct QueueItem(int Generation, string Text);
 
     private readonly object _gate = new();
+    /// <summary>Expect rules match plain text, without colour/cursor codes.</summary>
+    private readonly VtTextStripper _stripper = new();
     private readonly StringBuilder _buffer = new();
     private readonly Channel<QueueItem> _queue = Channel.CreateBounded<QueueItem>(
         new BoundedChannelOptions(256)
@@ -167,6 +169,7 @@ public sealed class AutomationRuntime : IDisposable
         lock (_gate)
         {
             _buffer.Clear();
+            _stripper.Reset();
             foreach (var entry in _expectRules)
             {
                 entry.Fired = false;
@@ -182,6 +185,7 @@ public sealed class AutomationRuntime : IDisposable
         lock (_gate)
         {
             _buffer.Clear();
+            _stripper.Reset();
             Interlocked.Increment(ref _generation);
         }
     }
@@ -190,6 +194,11 @@ public sealed class AutomationRuntime : IDisposable
     {
         if (_disposed || string.IsNullOrEmpty(text)) return;
         if (CanProcess is not null && !CanProcess()) return;
+
+        // Strip escape sequences so a colour code inside a prompt cannot break a
+        // rule that matches the visible text.
+        text = _stripper.Strip(text);
+        if (text.Length == 0) return;
         var responses = new List<string>();
         lock (_gate)
         {
