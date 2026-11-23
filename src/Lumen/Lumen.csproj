@@ -26,4 +26,8 @@
     <Resource Include="Assets\lumen.ico" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lumen.Tests" />
+  </ItemGroup>
+
 </Project>

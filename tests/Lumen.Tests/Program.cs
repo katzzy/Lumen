@@ -34,6 +34,33 @@ static TerminalLine Line(string text, int width, bool wrapped = false)
     return line;
 }
 
+// Builds an XMODEM/YMODEM frame (SOH/STX + seq + ~seq + data + CRC-16).
+static byte[] TransferFrame(byte sequence, byte[] payload, bool oneK)
+{
+    int size = oneK ? 1024 : 128;
+    var frame = new byte[3 + size + 2];
+    frame[0] = oneK ? (byte)0x02 : (byte)0x01;
+    frame[1] = sequence;
+    frame[2] = (byte)(255 - sequence);
+    Array.Copy(payload, 0, frame, 3, Math.Min(payload.Length, size));
+
+    ushort crc = 0;
+    for (int i = 3; i < 3 + size; i++)
+    {
+        crc ^= (ushort)(frame[i] << 8);
+        for (int bit = 0; bit < 8; bit++)
+        {
+            crc = (crc & 0x8000) != 0 ? (ushort)((crc << 1) ^ 0x1021) : (ushort)(crc << 1);
+        }
+    }
+    frame[^2] = (byte)(crc >> 8);
+    frame[^1] = (byte)crc;
+    return frame;
+}
+
+static int NextByte(LoopChannel channel, CancellationToken token) =>
+    channel.ReadByteAsync(5000, token).GetAwaiter().GetResult();
+
 // Reflow
 var wrapped = new[]
 {
@@ -179,6 +206,133 @@ Check("break clamp high", serialConfig.EffectiveBreakDurationMs == 5000, serialC
 serialConfig.BreakDurationMs = 1;
 Check("break clamp low", serialConfig.EffectiveBreakDurationMs == 10, serialConfig.EffectiveBreakDurationMs.ToString());
 
+// Profile normalization: high USB-UART baud rates and hand-edited values.
+var highBaud = SessionProfile.CreateDefault();
+highBaud.Serial.BaudRate = 1500000;
+highBaud.Normalize();
+Check("profile keeps high baud rate", highBaud.Serial.BaudRate == 1500000, highBaud.Serial.BaudRate.ToString());
+
+var lowBaud = SessionProfile.CreateDefault();
+lowBaud.Serial.BaudRate = 0;
+lowBaud.Normalize();
+Check("profile resets invalid baud rate", lowBaud.Serial.BaudRate == SerialConfig.DefaultBaudRate,
+    lowBaud.Serial.BaudRate.ToString());
+
+var badEnums = SessionProfile.CreateDefault();
+badEnums.TransportKind = (SessionTransportKind)7;
+badEnums.Serial.Parity = (SerialParity)9;
+badEnums.Serial.StopBits = (SerialStopBits)5;
+badEnums.Serial.FlowControl = (SerialFlowControl)3;
+badEnums.Serial.PortName = @"..\evil";
+badEnums.Normalize();
+Check("profile rejects undefined enums",
+    badEnums.TransportKind == SessionTransportKind.Serial &&
+    badEnums.Serial.Parity == SerialParity.None &&
+    badEnums.Serial.StopBits == SerialStopBits.One &&
+    badEnums.Serial.FlowControl == SerialFlowControl.None,
+    $"{badEnums.TransportKind}/{badEnums.Serial.Parity}/{badEnums.Serial.StopBits}/{badEnums.Serial.FlowControl}");
+Check("profile rejects bad port name", badEnums.Serial.PortName == "COM1", badEnums.Serial.PortName);
+
+Check("pipe normalize backslash prefix", NamedPipeTransport.NormalizePipeName(@"\\.\pipe\com_1") == "com_1");
+Check("pipe normalize extended prefix", NamedPipeTransport.NormalizePipeName(@"\\?\pipe\com_3") == "com_3",
+    NamedPipeTransport.NormalizePipeName(@"\\?\pipe\com_3"));
+Check("pipe normalize scheme prefix", NamedPipeTransport.NormalizePipeName("pipe:com_2") == "com_2");
+
+// A write on a closed serial port must report the loss instead of dropping bytes.
+using (var closedSerial = new SerialConnection(new SerialConfig { PortName = "COM77" }))
+{
+    bool threw = false;
+    try
+    {
+        closedSerial.Write(new byte[] { 0xA5 });
+    }
+    catch (SerialException)
+    {
+        threw = true;
+    }
+    Check("serial write on closed port throws", threw);
+}
+
+// Persistence: a corrupt JSON file is moved aside, never silently overwritten.
+{
+    string dir = Path.Combine(Path.GetTempPath(), "lumen-store-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        string sessionsPath = Path.Combine(dir, "sessions.json");
+        File.WriteAllText(sessionsPath, "{ this is not json");
+        var store = new SessionStore(sessionsPath);
+        store.Load();
+        Check("session load quarantines corrupt file",
+            store.Sessions.Count == 0 &&
+            !File.Exists(sessionsPath) &&
+            Directory.GetFiles(dir, "sessions.json.bad-*").Length == 1 &&
+            store.LoadWarning is not null,
+            store.LoadWarning ?? "no warning");
+
+        store.Add(SessionProfile.CreateDefault("after-corrupt"));
+        var reloaded = new SessionStore(sessionsPath);
+        reloaded.Load();
+        Check("session save after recovery",
+            reloaded.Sessions.Count == 1 && reloaded.Sessions[0].Name == "after-corrupt",
+            reloaded.Sessions.Count.ToString());
+
+        string settingsPath = Path.Combine(dir, "settings.json");
+        File.WriteAllText(settingsPath,
+            "{\"fontFamily\": null, \"fontSize\": 0, \"scrollbackLines\": -5, \"defaultPasteDelayMs\": -20}");
+        var settings = SettingsService.LoadFrom(settingsPath);
+        Check("settings normalize on load",
+            settings.FontFamily == AppSettings.DefaultFontFamily &&
+            settings.FontSize >= AppSettings.MinFontSize &&
+            settings.ScrollbackLines >= AppSettings.MinScrollbackLines &&
+            settings.DefaultPasteDelayMs == 0,
+            $"{settings.FontFamily}/{settings.FontSize}/{settings.ScrollbackLines}/{settings.DefaultPasteDelayMs}");
+        Check("settings valid file has no warning", SettingsService.LoadWarning is null,
+            SettingsService.LoadWarning ?? "");
+
+        File.WriteAllText(settingsPath, "][");
+        var fallback = SettingsService.LoadFrom(settingsPath);
+        Check("settings quarantine corrupt file",
+            fallback.FontSize == 14 &&
+            Directory.GetFiles(dir, "settings.json.bad-*").Length == 1 &&
+            SettingsService.LoadWarning is not null,
+            SettingsService.LoadWarning ?? "no warning");
+    }
+    finally
+    {
+        try
+        {
+            Directory.Delete(dir, true);
+        }
+        catch
+        {
+            // best effort
+        }
+    }
+}
+
+// Logging: a stopped worker must not close the writer of the next session.
+{
+    string restartLogPath = Path.Combine(Path.GetTempPath(), $"lumen-log-{Guid.NewGuid():N}.log");
+    try
+    {
+        using var restarted = new LogService();
+        restarted.Start(restartLogPath, timestamp: false, Encoding.UTF8);
+        restarted.Write("first session\n");
+        restarted.Stop();
+        restarted.Start(restartLogPath, timestamp: false, Encoding.UTF8);
+        restarted.Write("second session\n");
+        Check("log service restarts", restarted.IsActive);
+        restarted.Stop();
+        string restartText = File.ReadAllText(restartLogPath);
+        Check("log restart keeps writing", restartText.Contains("second session"), restartText);
+    }
+    finally
+    {
+        if (File.Exists(restartLogPath)) File.Delete(restartLogPath);
+    }
+}
+
 // Hex buffer
 var hexBuffer = new HexBuffer(1024);
 var payload = new byte[1200];
@@ -252,6 +406,175 @@ TransferRoundTrip(TransferProtocol.Xmodem1K, 2048, "xmodem-1k");
 TransferRoundTrip(TransferProtocol.XmodemChecksum, 512, "xmodem-checksum");
 TransferRoundTrip(TransferProtocol.Ymodem, 2500, "ymodem");
 
+// YMODEM header parsing: real senders write "name\0size mtime mode ..." (lrzsz `sz`).
+{
+    var header = new byte[128];
+    var name = Encoding.ASCII.GetBytes("firmware.bin");
+    Array.Copy(name, header, name.Length);
+    var sizeField = Encoding.ASCII.GetBytes("4096 1700000000 100644 0 0 ");
+    Array.Copy(sizeField, 0, header, name.Length + 1, sizeField.Length);
+    FileTransferEngine.ParseYmodemHeader(header, out var parsedName, out var parsedSize);
+    Check("ymodem header parses sz size field",
+        parsedSize == 4096 && parsedName == "firmware.bin", $"{parsedName}/{parsedSize}");
+}
+
+Check("ymodem header name strips directories",
+    FileTransferEngine.SanitizeReceivedName(@"..\..\windows\evil.exe") == "evil.exe",
+    FileTransferEngine.SanitizeReceivedName(@"..\..\windows\evil.exe"));
+Check("ymodem header name rejects traversal",
+    FileTransferEngine.SanitizeReceivedName("..") == "received.bin");
+Check("ymodem header name rejects invalid characters",
+    FileTransferEngine.SanitizeReceivedName("a<b>.bin") == "received.bin");
+Check("ymodem header name falls back when empty",
+    FileTransferEngine.SanitizeReceivedName("") == "received.bin");
+
+// A drain must leave the line empty so a NAK cannot answer a stale byte.
+{
+    var drainA = new LoopChannel();
+    var drainB = new LoopChannel();
+    drainA.Connect(drainB);
+    drainB.Connect(drainA);
+    drainB.WriteAsync(new byte[] { 1, 2, 3 }, CancellationToken.None).GetAwaiter().GetResult();
+    FileTransferEngine.DrainInputAsync(drainA, CancellationToken.None).GetAwaiter().GetResult();
+    Check("transfer drain consumes stale bytes",
+        drainA.ReadByteAsync(20, CancellationToken.None).GetAwaiter().GetResult() == -1);
+}
+
+// Receives a single file from a hand-written sz-style peer, into a directory target.
+{
+    string dir = Path.Combine(Path.GetTempPath(), "lumen-ymodem-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var szPayload = new byte[300];
+        for (int i = 0; i < szPayload.Length; i++) szPayload[i] = (byte)(i * 7 % 251);
+
+        var sender = new LoopChannel();
+        var receiver = new LoopChannel();
+        sender.Connect(receiver);
+        receiver.Connect(sender);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var receive = FileTransferEngine.RunAsync(
+            new TransferOptions(TransferProtocol.Ymodem, TransferDirection.Receive, dir),
+            receiver, null, cts.Token);
+
+        bool ok = true;
+        string detail = "";
+        try
+        {
+            ok &= NextByte(sender, cts.Token) == 0x43; // 'C'
+
+            var header = new byte[128];
+            var name = Encoding.ASCII.GetBytes("szfile.bin");
+            Array.Copy(name, header, name.Length);
+            var sizeField = Encoding.ASCII.GetBytes($"{szPayload.Length} 1700000000 100644 0 0 ");
+            Array.Copy(sizeField, 0, header, name.Length + 1, sizeField.Length);
+            sender.WriteAsync(TransferFrame(0, header, oneK: false), cts.Token).GetAwaiter().GetResult();
+            ok &= NextByte(sender, cts.Token) == 0x06; // ACK header
+            ok &= NextByte(sender, cts.Token) == 0x43; // 'C' for the data block
+
+            sender.WriteAsync(TransferFrame(1, szPayload, oneK: true), cts.Token).GetAwaiter().GetResult();
+            ok &= NextByte(sender, cts.Token) == 0x06;
+
+            sender.WriteAsync(new byte[] { 0x04 }, cts.Token).GetAwaiter().GetResult(); // EOT
+            ok &= NextByte(sender, cts.Token) == 0x06;
+            ok &= NextByte(sender, cts.Token) == 0x43; // 'C' for the empty header
+            sender.WriteAsync(TransferFrame(0, Array.Empty<byte>(), oneK: false), cts.Token)
+                .GetAwaiter().GetResult();
+            ok &= NextByte(sender, cts.Token) == 0x06;
+
+            receive.GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            ok = false;
+            detail = ex.Message;
+        }
+
+        string expected = Path.Combine(dir, "szfile.bin");
+        byte[] written = File.Exists(expected) ? File.ReadAllBytes(expected) : Array.Empty<byte>();
+        Check("ymodem sz header receive into directory",
+            ok && written.SequenceEqual(szPayload),
+            $"ok={ok} length={written.Length} {detail}");
+        Check("ymodem receive leaves no part file", !File.Exists(expected + ".part"));
+    }
+    finally
+    {
+        try
+        {
+            Directory.Delete(dir, true);
+        }
+        catch
+        {
+            // best effort
+        }
+    }
+}
+
+// A failed receive must not truncate the file that is already there.
+{
+    string dir = Path.Combine(Path.GetTempPath(), "lumen-ymodem-cancel-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        string target = Path.Combine(dir, "keep.bin");
+        var original = new byte[] { 9, 8, 7 };
+        File.WriteAllBytes(target, original);
+
+        var sender = new LoopChannel();
+        var receiver = new LoopChannel();
+        sender.Connect(receiver);
+        receiver.Connect(sender);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var receive = FileTransferEngine.RunAsync(
+            new TransferOptions(TransferProtocol.Ymodem, TransferDirection.Receive, target),
+            receiver, null, cts.Token);
+
+        bool failed = false;
+        try
+        {
+            _ = NextByte(sender, cts.Token); // 'C'
+
+            var header = new byte[128];
+            var name = Encoding.ASCII.GetBytes("keep.bin");
+            Array.Copy(name, header, name.Length);
+            var sizeField = Encoding.ASCII.GetBytes($"{original.Length} 0 0");
+            Array.Copy(sizeField, 0, header, name.Length + 1, sizeField.Length);
+            sender.WriteAsync(TransferFrame(0, header, oneK: false), cts.Token).GetAwaiter().GetResult();
+            _ = NextByte(sender, cts.Token); // ACK header
+            _ = NextByte(sender, cts.Token); // 'C'
+
+            sender.WriteAsync(new byte[] { 0x18, 0x18 }, cts.Token).GetAwaiter().GetResult();
+            receive.GetAwaiter().GetResult();
+        }
+        catch (TransferException)
+        {
+            failed = true;
+        }
+        catch (Exception)
+        {
+            failed = false;
+        }
+
+        Check("cancelled receive keeps existing file",
+            failed && File.ReadAllBytes(target).SequenceEqual(original) && !File.Exists(target + ".part"),
+            $"failed={failed} length={new FileInfo(target).Length}");
+    }
+    finally
+    {
+        try
+        {
+            Directory.Delete(dir, true);
+        }
+        catch
+        {
+            // best effort
+        }
+    }
+}
+
 // Mouse reporting modes
 var mouseBuffer = new ScreenBuffer(80, 24);
 var mouseParser = new VtParser(mouseBuffer);
@@ -271,6 +594,101 @@ mouseParser.Parse("\x1b[?3h");
 Check("deccolm 132", mouseBuffer.PreferredColumns == 132, mouseBuffer.PreferredColumns.ToString());
 mouseParser.Parse("\x1b[?3l");
 Check("deccolm 80", mouseBuffer.PreferredColumns == 80, mouseBuffer.PreferredColumns.ToString());
+
+// Device attribute replies must not answer their own reply again.
+{
+    var daBuffer = new ScreenBuffer(80, 24);
+    var daParser = new VtParser(daBuffer);
+    var responses = new List<string>();
+    daParser.Response = text => responses.Add(text);
+
+    daParser.Parse("\x1b[?1;2c");
+    Check("da reply is not answered", responses.Count == 0, string.Join("|", responses));
+
+    daParser.Parse("\x1b[c");
+    Check("da1 query answered", responses.Count == 1 && responses[0] == "\x1b[?1;2c", string.Join("|", responses));
+
+    daParser.Parse("\x1b[>c");
+    Check("da2 query answered", responses.Count == 2 && responses[1].StartsWith("\x1b[>0;", StringComparison.Ordinal),
+        string.Join("|", responses));
+}
+
+// Unsupported private/intermediate sequences must not be reinterpreted.
+{
+    var strictBuffer = new ScreenBuffer(80, 24);
+    var strictParser = new VtParser(strictBuffer);
+    strictParser.Parse("\x1b[>4;2m");
+    Check("unknown private sgr ignored",
+        strictBuffer.PenFlags == CellFlags.None, strictBuffer.PenFlags.ToString());
+
+    strictParser.Parse("AB\x1b[?u");
+    Check("kitty keyboard reply ignored", strictBuffer.CursorCol == 2, strictBuffer.CursorCol.ToString());
+
+    strictParser.Parse("\x1b[1$r");
+    Check("decrqm ignored", strictBuffer.ScrollTop == 0 && strictBuffer.ScrollBottom == 23,
+        $"{strictBuffer.ScrollTop}/{strictBuffer.ScrollBottom}");
+
+    strictParser.Parse("\x1b[2 q");
+    Check("decscusr applied", strictBuffer.CursorStyle == 2, strictBuffer.CursorStyle.ToString());
+}
+
+// Several private modes in one sequence must all take effect.
+{
+    var multiBuffer = new ScreenBuffer(80, 24);
+    var multiParser = new VtParser(multiBuffer);
+    multiParser.Parse("\x1b[?1000;1006h");
+    Check("multi mode set",
+        multiBuffer.MouseTracking == MouseTrackingMode.Normal &&
+        multiBuffer.MouseEncoding == MouseEncodingMode.Sgr,
+        $"{multiBuffer.MouseTracking}/{multiBuffer.MouseEncoding}");
+    multiParser.Parse("\x1b[?25;7l");
+    Check("multi mode reset", !multiBuffer.CursorVisible && !multiBuffer.AutoWrap,
+        $"{multiBuffer.CursorVisible}/{multiBuffer.AutoWrap}");
+}
+
+// A control string must end on CAN/ST/ESC-other instead of freezing output.
+{
+    var stringBuffer = new ScreenBuffer(80, 24);
+    var stringParser = new VtParser(stringBuffer);
+    var titles = new List<string>();
+    stringParser.TitleChanged = title => titles.Add(title);
+
+    stringParser.Parse("\x1b]0;secret\x18ok");
+    Check("osc aborted by can",
+        titles.Count == 0 && stringBuffer.GetScreenLine(0).GetText().Contains("ok"),
+        stringBuffer.GetScreenLine(0).GetText());
+
+    stringParser.Parse("\x1b]0;title\x1b[1;1HX");
+    Check("osc terminated by esc sequence",
+        titles.Count == 0 && stringBuffer.GetScreenLine(0).GetText().StartsWith("X", StringComparison.Ordinal),
+        stringBuffer.GetScreenLine(0).GetText());
+
+    stringParser.Parse("\x1b_apc payload\x1b\\Y");
+    string apcText = stringBuffer.GetScreenLine(0).GetText();
+    Check("apc payload not printed", apcText.Contains('Y') && !apcText.Contains("apc"), apcText);
+}
+
+// Colon sub-parameters: styles and the optional colour-space slot.
+{
+    var colonBuffer = new ScreenBuffer(80, 24);
+    var colonParser = new VtParser(colonBuffer);
+    colonParser.Parse("\x1b[4:3m");
+    Check("curly underline is only underline",
+        colonBuffer.PenFlags.HasFlag(CellFlags.Underline) && !colonBuffer.PenFlags.HasFlag(CellFlags.Italic),
+        colonBuffer.PenFlags.ToString());
+
+    colonParser.Parse("\x1b[4:0m");
+    Check("underline style 0 clears", !colonBuffer.PenFlags.HasFlag(CellFlags.Underline),
+        colonBuffer.PenFlags.ToString());
+
+    colonParser.Parse("\x1b[38:2::255:0:0m");
+    Check("colon fg skips colourspace slot", colonBuffer.PenFg == TerminalPalette.Pack(255, 0, 0),
+        colonBuffer.PenFg.ToString());
+
+    colonParser.Parse("\x1b[38;5;196m");
+    Check("semicolon indexed colour", colonBuffer.PenFg == colonBuffer.Palette.Colors[196],
+        colonBuffer.PenFg.ToString());
+}
 
 // Session input lock blocks every transmit path.
 var recording = new RecordingTransport();
