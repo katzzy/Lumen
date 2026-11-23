@@ -1,8 +1,17 @@
-# Lumen Terminal 1.4.1
+# Lumen Terminal
 
 Lumen 是一个 Windows 串口终端，用于交换机、路由器、防火墙等网络设备的串口调试。界面基于 WPF，终端使用自绘控件，串口直接调用 Win32 API；不使用 WebView、Electron 或 Tauri。
 
 ![Lumen Terminal](screenshot.png)
+
+## 未发布
+
+- 脚本 `expect` 只接受 `@毫秒` 形式设置超时，行尾数字不再被当成超时；超时默认中止脚本，`expect?` / `expect!?` 可选择继续。`send` / `sendline` 原样发送首尾空格，`\^` 可发送字面量 `^`。
+- XMODEM 接收会去掉最后一块的填充字节；YMODEM 接收写入 `.part` 文件，成功后改名，失败不破坏已有文件。
+- 会话编辑器保存后仍使用同一个配置实例，重连、列宽和自动化修改都会正确生效。
+- 会话/设置文件损坏时先备份为 `.bad-<时间戳>`，不再被下一次保存覆盖。
+- 高亮/Expect 规则的校验与运行使用同一套正则选项，并拒绝灾难性回溯的正则。
+- 高波特率（1.5M/3M 等）不再被重置为 9600；`gb18030` 使用真正的 54936 代码页。
 
 ## 1.4.1 修复
 
@@ -79,7 +88,7 @@ Lumen 是一个 Windows 串口终端，用于交换机、路由器、防火墙�
 
 ## 使用
 
-1. 解压 `Lumen-1.4.1-win-x64.zip` 到可写目录，例如 `D:\Tools\Lumen`。
+1. 解压 `Lumen-<版本>-win-x64.zip` 到可写目录，例如 `D:\Tools\Lumen`。
 2. 运行 `Lumen.exe`。
 3. 在左侧“快速连接”选择 COM 口和波特率，点击“连接控制台”；点击管道图标可连接命名管道。
 4. 没有设备时，可以点“打开演示会话”查看界面。
@@ -124,7 +133,7 @@ Lumen 是一个 Windows 串口终端，用于交换机、路由器、防火墙�
 
 ## 当前范围
 
-目前专注串口与命名管道。以下功能不在 1.4 范围内：
+目前专注串口与命名管道。以下功能不在当前范围内：
 
 - SSH / Telnet / SFTP、端口转发、跳板机
 - ZMODEM 文件传输（已支持 XMODEM / YMODEM 单文件）
@@ -165,7 +174,7 @@ src/Lumen/
   Views/          会话编辑器、设置、确认框
   Themes/         深色主题和控件样式
   MainWindow.*    主窗口
-tests/Lumen.Tests/  自检
+tests/Lumen.Tests/  测试
 ```
 
 ## 说明
@@ -179,6 +188,3 @@ tests/Lumen.Tests/  自检
 
 MIT，详见 [LICENSE](LICENSE)。
 
----
-
-Lumen Terminal 1.4.1
