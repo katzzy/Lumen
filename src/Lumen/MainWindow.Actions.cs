@@ -37,11 +37,27 @@ public partial class MainWindow
         OverlayHost.Children.Add(content);
         OverlayHost.Visibility = Visibility.Visible;
         OverlayHost.Opacity = 0;
-        OverlayHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)));
-        translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(12, 0, TimeSpan.FromMilliseconds(180))
+
+        // Animate from transparent, then drop the animation: leaving it attached
+        // keeps the host driven by an animation clock for the rest of the session.
+        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140));
+        fade.Completed += (_, _) =>
+        {
+            OverlayHost.BeginAnimation(OpacityProperty, null);
+            OverlayHost.Opacity = 1;
+        };
+        OverlayHost.BeginAnimation(OpacityProperty, fade);
+
+        var slide = new DoubleAnimation(12, 0, TimeSpan.FromMilliseconds(180))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        });
+        };
+        slide.Completed += (_, _) =>
+        {
+            translate.BeginAnimation(TranslateTransform.YProperty, null);
+            translate.Y = 0;
+        };
+        translate.BeginAnimation(TranslateTransform.YProperty, slide);
 
         // Move keyboard focus into the dialog. TabNavigation="Cycle" on the host
         // then keeps every key inside it instead of reaching the terminal.
@@ -375,7 +391,11 @@ public partial class MainWindow
         try
         {
             Directory.CreateDirectory(directory);
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{directory}\"") { UseShellExecute = true });
+            // ArgumentList passes the path verbatim, so a directory containing
+            // quotes or trailing backslashes cannot break the command line.
+            var startInfo = new ProcessStartInfo("explorer.exe") { UseShellExecute = true };
+            startInfo.ArgumentList.Add(directory);
+            Process.Start(startInfo);
         }
         catch (Exception ex)
         {

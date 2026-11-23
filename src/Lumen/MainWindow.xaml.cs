@@ -664,15 +664,17 @@ public partial class MainWindow : Window
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
 
+    // Win32 interop layouts, not WPF geometry: System.Windows.Point/Rect use a
+    // different layout (size vs right/bottom), so they cannot back these structs.
     [StructLayout(LayoutKind.Sequential)]
-    private struct Point
+    private struct Win32Point
     {
         public int X;
         public int Y;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Rect
+    private struct Win32Rect
     {
         public int Left;
         public int Top;
@@ -683,19 +685,19 @@ public partial class MainWindow : Window
     [StructLayout(LayoutKind.Sequential)]
     private struct MinMaxInfo
     {
-        public Point ptReserved;
-        public Point ptMaxSize;
-        public Point ptMaxPosition;
-        public Point ptMinTrackSize;
-        public Point ptMaxTrackSize;
+        public Win32Point ptReserved;
+        public Win32Point ptMaxSize;
+        public Win32Point ptMaxPosition;
+        public Win32Point ptMinTrackSize;
+        public Win32Point ptMaxTrackSize;
     }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MonitorInfo
     {
         public int cbSize;
-        public Rect rcMonitor;
-        public Rect rcWork;
+        public Win32Rect rcMonitor;
+        public Win32Rect rcWork;
         public uint dwFlags;
     }
 
