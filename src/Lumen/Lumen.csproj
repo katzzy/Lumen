@@ -9,8 +9,8 @@
     <AssemblyName>Lumen</AssemblyName>
     <RootNamespace>Lumen</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>true</SelfContained>
+    <!-- Keep normal builds framework-dependent; build.ps1 publishes with an
+         explicit RID and self-contained flags for the release package. -->
     <PublishSingleFile>false</PublishSingleFile>
     <Version>1.4.1</Version>
     <Company>Lumen</Company>
