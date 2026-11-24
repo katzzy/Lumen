@@ -8,14 +8,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <!-- The long serial/reflow scenarios are synchronous by design and rely on
-         blocking waits; xUnit's async-only guidance does not apply here. -->
-    <NoWarn>$(NoWarn);xUnit1031</NoWarn>
-    <!-- VSTest's testhost calls Process.EnableRaisingEvents on vstest.console at
-         startup. In restricted/sandboxed sessions that handle cannot be opened and
-         testhost aborts before running a single test. This is the TestPlatform's
-         own opt-out of the parent-exit watchdog (see Microsoft.TestPlatform.TestHost.targets). -->
-    <_MSTestEnableParentProcessQuery>false</_MSTestEnableParentProcessQuery>
   </PropertyGroup>
 
   <ItemGroup>

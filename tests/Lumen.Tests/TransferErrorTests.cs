@@ -2,6 +2,12 @@ using System.IO;
 using Lumen.Transfer;
 using Xunit;
 
+// These test methods drive synchronous engines (the transfer protocol loop, the
+// session poll loop, named-pipe I/O), so blocking waits are intentional here.
+// xUnit1031 is disabled per file instead of for the whole project.
+#pragma warning disable xUnit1031
+
+
 namespace Lumen.Tests;
 
 /// <summary>
@@ -94,3 +100,5 @@ public sealed class TransferErrorTests
         Assert.Equal(payload, File.ReadAllBytes(target));
     }
 }
+
+#pragma warning restore xUnit1031

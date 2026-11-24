@@ -4,6 +4,12 @@ using Lumen.Models;
 using Lumen.Serial;
 using Xunit;
 
+// These test methods drive synchronous engines (the transfer protocol loop, the
+// session poll loop, named-pipe I/O), so blocking waits are intentional here.
+// xUnit1031 is disabled per file instead of for the whole project.
+#pragma warning disable xUnit1031
+
+
 namespace Lumen.Tests;
 
 /// <summary>Transport lifecycle, pipe naming and the real named-pipe round trip.</summary>
@@ -161,3 +167,5 @@ public sealed class SerialTransportTests
         }
     }
 }
+
+#pragma warning restore xUnit1031
