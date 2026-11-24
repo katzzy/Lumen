@@ -28,7 +28,7 @@ if (-not $dotnet) {
 
 if (-not $SkipTests) {
     Write-Host "Running tests..."
-    & $dotnet run --project $tests -c Release
+    & $dotnet test $tests -c Release
     if ($LASTEXITCODE -ne 0) { throw "测试未通过，已停止发布" }
 }
 

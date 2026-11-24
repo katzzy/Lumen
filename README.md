@@ -155,10 +155,11 @@ dotnet publish .\src\Lumen\Lumen.csproj -c Release -r win-x64 --self-contained t
 .\build.ps1
 ```
 
-测试：
+测试（xunit，可用 `dotnet test` 的过滤、TRX 与 CI 集成）：
 
 ```powershell
-dotnet run --project tests/Lumen.Tests/Lumen.Tests.csproj -c Release
+dotnet test .\tests\Lumen.Tests\Lumen.Tests.csproj -c Release
+dotnet test .\tests\Lumen.Tests\Lumen.Tests.csproj -c Release --filter "FullyQualifiedName~Transfer"
 ```
 
 发布包是 self-contained 的 win-x64 目录，目标机器不需要安装 .NET。程序约 60 MB，主要体积来自 .NET 运行时。
