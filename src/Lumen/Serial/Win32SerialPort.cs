@@ -87,6 +87,13 @@ internal sealed class Win32SerialPort : IDisposable
             throw new SerialException(FriendlyError(name, err), new Win32Exception(err));
         }
 
+        // The handle stays synchronous on purpose (code review W-03): Windows
+        // serializes synchronous I/O on the file object, so a write can wait for
+        // the read loop's short ReadFile timeout. Switching to
+        // FILE_FLAG_OVERLAPPED needs an event-driven read/write path and a real
+        // USB-UART device to measure against; the latency was not measured in this
+        // codebase, so the simple path is kept.
+
         try
         {
             if (!SetupComm(handle, SetupQueueBytes, SetupQueueBytes))
