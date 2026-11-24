@@ -20,6 +20,12 @@ public sealed class QuickCommand
 
 public sealed class SessionProfile
 {
+    // Range limits used by Normalize; the editor offers the same numbers.
+    private const int MaxPasteCharDelayMs = 1000;
+    private const int MinEchoTimeoutMs = 200;
+    private const int MaxEchoTimeoutMs = 60000;
+    private const int MaxCooldownMs = 60000;
+
     /// <summary>Version of the on-disk shape this profile was written with.</summary>
     public int SchemaVersion { get; set; } = Services.JsonDefaults.CurrentSchemaVersion;
 
@@ -154,11 +160,14 @@ public sealed class SessionProfile
         if (!Enum.IsDefined(Serial.StopBits)) Serial.StopBits = SerialStopBits.One;
         if (!Enum.IsDefined(Serial.FlowControl)) Serial.FlowControl = SerialFlowControl.None;
 
-        FontSize = Math.Clamp(FontSize <= 0 ? 14 : FontSize, 8, 40);
+        FontSize = Math.Clamp(
+            FontSize <= 0 ? AppSettings.DefaultFontSize : FontSize,
+            AppSettings.MinFontSize,
+            AppSettings.MaxFontSize);
         TerminalColumns = TerminalColumns is 80 or 132 ? TerminalColumns : 0;
-        PasteLineDelayMs = Math.Clamp(PasteLineDelayMs, 0, 5000);
-        SendCharDelayMs = Math.Clamp(SendCharDelayMs, 0, 1000);
-        EchoTimeoutMs = Math.Clamp(EchoTimeoutMs, 200, 60000);
+        PasteLineDelayMs = Math.Clamp(PasteLineDelayMs, 0, AppSettings.MaxPasteDelayMs);
+        SendCharDelayMs = Math.Clamp(SendCharDelayMs, 0, MaxPasteCharDelayMs);
+        EchoTimeoutMs = Math.Clamp(EchoTimeoutMs, MinEchoTimeoutMs, MaxEchoTimeoutMs);
 
         QuickCommands ??= new();
         QuickCommands.RemoveAll(q => q is null);
@@ -174,7 +183,7 @@ public sealed class SessionProfile
         {
             rule.Pattern ??= "";
             rule.Response ??= "";
-            rule.CooldownMs = Math.Clamp(rule.CooldownMs, 0, 60000);
+            rule.CooldownMs = Math.Clamp(rule.CooldownMs, 0, MaxCooldownMs);
             // An imported file may carry a pattern the runtime cannot compile; a
             // rule that never fires is worse than a visibly disabled one.
             if (rule.Enabled && rule.IsRegex && rule.Pattern.Length > 0 &&

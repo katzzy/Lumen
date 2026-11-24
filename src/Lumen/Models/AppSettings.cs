@@ -6,8 +6,11 @@ public sealed class AppSettings
 {
     public const int MinFontSize = 8;
     public const int MaxFontSize = 40;
+    public const int DefaultFontSize = 14;
     public const int MinScrollbackLines = 1000;
     public const int MaxScrollbackLines = 100000;
+    public const int DefaultScrollbackLines = 10000;
+    public const int MaxPasteDelayMs = 5000;
     /// <summary>Default terminal font; the settings dialog and the view use this value too.</summary>
     public const string DefaultFontFamily = "Cascadia Mono";
 
@@ -16,7 +19,7 @@ public sealed class AppSettings
 
     public double FontSize { get; set; } = 14;
     public string FontFamily { get; set; } = DefaultFontFamily;
-    public int ScrollbackLines { get; set; } = 10000;
+    public int ScrollbackLines { get; set; } = DefaultScrollbackLines;
     public string LogRoot { get; set; } = "";
     public bool AutoLog { get; set; } = true;
     public bool LogTimestamps { get; set; }
@@ -32,14 +35,14 @@ public sealed class AppSettings
     public void Normalize()
     {
         if (SchemaVersion <= 0) SchemaVersion = Services.JsonDefaults.CurrentSchemaVersion;
-        FontSize = Math.Clamp(FontSize <= 0 ? 14 : FontSize, MinFontSize, MaxFontSize);
+        FontSize = Math.Clamp(FontSize <= 0 ? DefaultFontSize : FontSize, MinFontSize, MaxFontSize);
         FontFamily = string.IsNullOrWhiteSpace(FontFamily) ? DefaultFontFamily : FontFamily;
         ScrollbackLines = Math.Clamp(
-            ScrollbackLines <= 0 ? 10000 : ScrollbackLines,
+            ScrollbackLines <= 0 ? DefaultScrollbackLines : ScrollbackLines,
             MinScrollbackLines,
             MaxScrollbackLines);
         LogRoot ??= "";
-        DefaultPasteDelayMs = Math.Clamp(DefaultPasteDelayMs, 0, 5000);
+        DefaultPasteDelayMs = Math.Clamp(DefaultPasteDelayMs, 0, MaxPasteDelayMs);
     }
 
     [JsonIgnore]
