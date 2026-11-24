@@ -72,6 +72,15 @@ internal sealed class Win32SerialPort : IDisposable
             }
         }
 
+        // Reject a bad data-bit count instead of guessing: the clamped value used to
+        // connect with eight-bit framing even when the profile asked for something
+        // else (code review W-05). Normalize already repairs hand-edited files.
+        if (!SerialConfig.IsValidDataBits(config.DataBits))
+        {
+            throw new SerialException(
+                $"数据位需在 {SerialConfig.MinDataBits}-{SerialConfig.MaxDataBits} 之间（当前 {config.DataBits}）。");
+        }
+
         var handle = CreateFile(
             @"\\.\" + name,
             GenericRead | GenericWrite,
@@ -108,7 +117,7 @@ internal sealed class Win32SerialPort : IDisposable
             }
 
             dcb.BaudRate = (uint)config.BaudRate;
-            dcb.ByteSize = (byte)Math.Clamp(config.DataBits, 5, 8);
+            dcb.ByteSize = (byte)config.DataBits;
             dcb.Parity = (byte)config.Parity;
             dcb.StopBits = (byte)config.StopBits;
 

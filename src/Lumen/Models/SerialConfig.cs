@@ -82,6 +82,13 @@ public sealed class SerialConfig
         return true;
     }
 
+    /// <summary>
+    /// 5..8 data bits. Normalize clamps hand-edited files, but the transport refuses
+    /// to open with a value it would otherwise have to guess (the DCB takes a byte
+    /// and Windows silently ignores 0 or 9).
+    /// </summary>
+    public static bool IsValidDataBits(int bits) => bits is >= MinDataBits and <= MaxDataBits;
+
     private string ParityLetter => Parity switch
     {
         SerialParity.Odd => "O",
