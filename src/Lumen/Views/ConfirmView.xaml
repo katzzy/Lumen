@@ -5,14 +5,8 @@
              Focusable="True"
              KeyDown="Root_KeyDown"
              Loaded="Root_Loaded">
-    <Border Background="{StaticResource Brush.Surface}"
-            BorderBrush="{StaticResource Brush.Border}"
-            BorderThickness="1"
-            CornerRadius="14"
+    <Border Style="{StaticResource Dialog.Frame}"
             Padding="22,20">
-        <Border.Effect>
-            <DropShadowEffect BlurRadius="40" ShadowDepth="14" Opacity="0.45" Color="Black" />
-        </Border.Effect>
         <StackPanel>
             <Grid>
                 <StackPanel Orientation="Horizontal">

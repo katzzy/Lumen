@@ -21,6 +21,19 @@
         <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
+    <!-- Dialog frame shared by every overlay view: background, border, radius and
+         the drop shadow are defined once. Views keep their own Padding/Width. -->
+    <Style x:Key="Dialog.Frame" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource Brush.Surface}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="Effect">
+            <Setter.Value>
+                <DropShadowEffect BlurRadius="40" ShadowDepth="14" Opacity="0.45" Color="Black" />
+            </Setter.Value>
+        </Setter>
+    </Style>
     <!-- Buttons -->
 
     <Style x:Key="BtnBase" TargetType="Button">

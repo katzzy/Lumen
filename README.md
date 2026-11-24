@@ -104,7 +104,7 @@ Lumen 是一个 Windows 串口终端，用于交换机、路由器、防火墙�
 | `Ctrl+Shift+W` | 关闭当前会话 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换标签 |
 | `Ctrl+1` — `Ctrl+9` | 跳到指定标签 |
-| `Ctrl+F` | 在当前会话中查找 |
+| `Ctrl+F` | 在当前会话中查找（`Ctrl+Shift+F` 改为向设备发送 ^F） |
 | `Ctrl+Shift+H` | 发送任意字节 / 转义序列 |
 | `Ctrl+Shift+A` | 全选屏幕内容 |
 | `Ctrl+Shift+C` / `Ctrl+C` | 复制；无选区时发送 Ctrl+C |
@@ -116,7 +116,7 @@ Lumen 是一个 Windows 串口终端，用于交换机、路由器、防火墙�
 | `F5` | 发送串口 Break |
 | `Shift+F5` | 发送终端 F5 功能键序列 |
 | `Ctrl+Break` | 发送串口 Break |
-| `Ctrl+P` | 打印当前会话 |
+| `Ctrl+P` | 打印当前会话（`Ctrl+Shift+P` 改为向设备发送 ^P） |
 | `Ctrl+Shift+E` | 自动化与高亮 |
 | `Ctrl+Shift+K` | 显示 / 隐藏命令栏 |
 | `Ctrl+Shift+L` | 锁定 / 解锁当前会话 |

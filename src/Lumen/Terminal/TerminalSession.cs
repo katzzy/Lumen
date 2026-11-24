@@ -24,6 +24,9 @@ public sealed class TerminalSession : IDisposable
     private readonly StringBuilder _detectBuffer = new();
     private int _detectScannedLength;
     private const int DetectBufferChars = 16384;
+    private const int PostConnectDelayMs = 650;
+    private const int InitCommandDelayMs = 160;
+    private const int AutoPagingDelayMs = 280;
     private const int DetectRescanStep = 256;
     private long _lastPagingCheckAt;
     private const int PagingCheckIntervalMs = 250;
@@ -158,12 +161,12 @@ public sealed class TerminalSession : IDisposable
 
             if (commands.Count > 0)
             {
-                await Task.Delay(650);
+                await Task.Delay(PostConnectDelayMs);
                 foreach (var command in commands)
                 {
                     if (_disposed || !IsConnected) break;
                     SendText(command + "\r");
-                    await Task.Delay(160);
+                    await Task.Delay(InitCommandDelayMs);
                 }
             }
 
@@ -404,7 +407,7 @@ public sealed class TerminalSession : IDisposable
     {
         try
         {
-            await Task.Delay(280).ConfigureAwait(true);
+            await Task.Delay(AutoPagingDelayMs).ConfigureAwait(true);
         }
         catch
         {

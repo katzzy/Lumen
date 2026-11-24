@@ -19,7 +19,7 @@ public partial class MainWindow
             return;
         }
         CommandBar.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        TerminalPanes.Margin = visible ? new Thickness(0, 0, 0, 54) : new Thickness(0);
+        TerminalPanes.Margin = visible ? new Thickness(0, 0, 0, UiMetrics.CommandBarHeight) : new Thickness(0);
         CommandBarMenuItem.IsChecked = visible;
         if (visible)
         {

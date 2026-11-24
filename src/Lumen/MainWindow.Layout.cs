@@ -14,8 +14,8 @@ public partial class MainWindow
     {
         if (userInitiated) _sidebarManualState = collapsed;
         _sidebarCollapsed = collapsed;
-        SidebarColumn.Width = collapsed ? new GridLength(0) : new GridLength(256);
-        SidebarDividerColumn.Width = collapsed ? new GridLength(0) : new GridLength(1);
+        SidebarColumn.Width = collapsed ? new GridLength(0) : new GridLength(UiMetrics.SidebarWidth);
+        SidebarDividerColumn.Width = collapsed ? new GridLength(0) : new GridLength(UiMetrics.SidebarDividerWidth);
         Sidebar.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         SidebarDivider.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         SidebarToggleButton.ToolTip = collapsed ? "显示会话栏" : "隐藏会话栏";
@@ -26,7 +26,7 @@ public partial class MainWindow
     {
         if (!IsLoaded || ActualWidth <= 0) return;
 
-        bool narrow = ActualWidth < 900;
+        bool narrow = ActualWidth < UiMetrics.NarrowWindowWidth;
         if (_sidebarManualState is null && narrow != _lastNarrowLayout)
         {
             SetSidebarCollapsed(narrow);
@@ -34,9 +34,9 @@ public partial class MainWindow
         _lastNarrowLayout = narrow;
 
         UpdateToolbarDensity();
-        ThroughputText.Visibility = ActualWidth >= 760 ? Visibility.Visible : Visibility.Collapsed;
-        CursorText.Visibility = ActualWidth >= 720 ? Visibility.Visible : Visibility.Collapsed;
-        StatusText.MaxWidth = Math.Clamp(ActualWidth - 360, 160, 540);
+        ThroughputText.Visibility = ActualWidth >= UiMetrics.ThroughputVisibleWidth ? Visibility.Visible : Visibility.Collapsed;
+        CursorText.Visibility = ActualWidth >= UiMetrics.CursorVisibilityWidth ? Visibility.Visible : Visibility.Collapsed;
+        StatusText.MaxWidth = Math.Clamp(ActualWidth - 360, UiMetrics.StatusTextMinWidth, UiMetrics.StatusTextMaxWidth);
 
         if (OverlayHost.Visibility == Visibility.Visible &&
             OverlayHost.Children.Count > 0 &&
@@ -49,10 +49,10 @@ public partial class MainWindow
     private void UpdateToolbarDensity()
     {
         if (QuickCommandButton is null) return;
-        double workspace = Math.Max(0, ActualWidth - (_sidebarCollapsed ? 0 : 257));
-        bool compact = workspace < 900;
-        bool tiny = workspace < 700;
-        bool veryTiny = workspace < 480;
+        double workspace = Math.Max(0, ActualWidth - (_sidebarCollapsed ? 0 : UiMetrics.SidebarWithDividerWidth));
+        bool compact = workspace < UiMetrics.CompactWorkspaceWidth;
+        bool tiny = workspace < UiMetrics.TinyWorkspaceWidth;
+        bool veryTiny = workspace < UiMetrics.VeryTinyWorkspaceWidth;
         QuickCommandButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         var actionVisibility = tiny ? Visibility.Collapsed : Visibility.Visible;
         SendBytesButton.Visibility = actionVisibility;

@@ -476,7 +476,9 @@ public sealed partial class TerminalView : FrameworkElement
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.F)
+        // Ctrl+F opens the find bar; Ctrl+Shift+F falls through to the key encoder
+        // so the device receives ^F (Cisco IOS uses it to move the cursor).
+        if (ctrl && !shift && e.Key == Key.F)
         {
             FindRequested?.Invoke();
             e.Handled = true;

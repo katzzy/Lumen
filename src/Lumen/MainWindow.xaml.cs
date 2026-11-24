@@ -95,6 +95,9 @@ public partial class MainWindow : Window
         UpdateToolbar();
         UpdateToolbarDensity();
         VersionLabel.Text = $"Lumen {App.VersionText}";
+        // The XAML documents the default sidebar width; this keeps it in sync with the
+        // constant the responsive code compares against.
+        SidebarColumn.Width = new GridLength(UiMetrics.SidebarWidth);
     }
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -361,7 +364,9 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.P)
+        // Ctrl+P prints; Ctrl+Shift+P is left to the terminal so the device
+        // receives ^P (Cisco IOS: previous command).
+        if (ctrl && !shift && e.Key == Key.P)
         {
             Print_Click(sender, e);
             e.Handled = true;

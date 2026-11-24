@@ -17,7 +17,6 @@
     <Color x:Key="Color.Green">#3FB950</Color>
     <Color x:Key="Color.Amber">#D29922</Color>
     <Color x:Key="Color.Red">#F85149</Color>
-    <Color x:Key="Color.Cyan">#22D3EE</Color>
 
     <SolidColorBrush x:Key="Brush.Window" Color="{StaticResource Color.Bg}" />
     <SolidColorBrush x:Key="Brush.BgDeep" Color="{StaticResource Color.BgDeep}" />
@@ -35,9 +34,6 @@
     <SolidColorBrush x:Key="Brush.Green" Color="{StaticResource Color.Green}" />
     <SolidColorBrush x:Key="Brush.Amber" Color="{StaticResource Color.Amber}" />
     <SolidColorBrush x:Key="Brush.Red" Color="{StaticResource Color.Red}" />
-    <SolidColorBrush x:Key="Brush.Cyan" Color="{StaticResource Color.Cyan}" />
-    <SolidColorBrush x:Key="Brush.White" Color="#FFFFFFFF" />
-    <SolidColorBrush x:Key="Brush.Transparent" Color="Transparent" />
 
     <LinearGradientBrush x:Key="Brush.Logo" StartPoint="0,0" EndPoint="1,1">
         <GradientStop Color="#3B82F6" Offset="0" />
@@ -58,6 +54,6 @@
     <FontFamily x:Key="Font.UI">Segoe UI</FontFamily>
     <FontFamily x:Key="Font.Display">Segoe UI</FontFamily>
     <FontFamily x:Key="Font.Mono">Consolas</FontFamily>
-    <FontFamily x:Key="Font.Icons">Segoe Fluent Icons</FontFamily>
+    <FontFamily x:Key="Font.Icons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
 
 </ResourceDictionary>

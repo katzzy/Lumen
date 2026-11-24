@@ -4,13 +4,7 @@
              Width="520"
              Focusable="True"
              KeyDown="Root_KeyDown">
-    <Border Background="{StaticResource Brush.Surface}"
-            BorderBrush="{StaticResource Brush.Border}"
-            BorderThickness="1"
-            CornerRadius="14">
-        <Border.Effect>
-            <DropShadowEffect BlurRadius="40" ShadowDepth="14" Opacity="0.45" Color="Black" />
-        </Border.Effect>
+    <Border Style="{StaticResource Dialog.Frame}">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="58" />

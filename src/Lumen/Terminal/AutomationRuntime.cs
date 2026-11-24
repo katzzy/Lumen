@@ -25,6 +25,10 @@ public sealed class AutomationRuntime : IDisposable
 
     private readonly record struct QueueItem(int Generation, string Text);
 
+    /// <summary>Upper bound of the expect text buffer before half of it is dropped.</summary>
+    private const int BufferLimitChars = 65536;
+    private const int BufferTrimChars = 32768;
+
     private readonly object _gate = new();
     /// <summary>Expect rules match plain text, without colour/cursor codes.</summary>
     private readonly VtTextStripper _stripper = new();
@@ -203,7 +207,7 @@ public sealed class AutomationRuntime : IDisposable
         lock (_gate)
         {
             _buffer.Append(text);
-            if (_buffer.Length > 65536) _buffer.Remove(0, 32768);
+            if (_buffer.Length > BufferLimitChars) _buffer.Remove(0, BufferTrimChars);
 
             var snapshot = _buffer.ToString();
             long now = Environment.TickCount64;
