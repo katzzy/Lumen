@@ -221,7 +221,7 @@ public partial class MainWindow
         close.Click += (_, e) =>
         {
             e.Handled = true;
-            CloseTab(tab);
+            RequestCloseTab(tab);
         };
         System.Windows.Automation.AutomationProperties.SetName(close, "关闭会话");
 
@@ -243,7 +243,7 @@ public partial class MainWindow
         {
             if (e.ChangedButton == MouseButton.Middle)
             {
-                CloseTab(tab);
+                RequestCloseTab(tab);
                 e.Handled = true;
             }
         };

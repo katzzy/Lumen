@@ -273,6 +273,32 @@ public partial class MainWindow : Window
         UpdateSessionCount();
     }
 
+    /// <summary>
+    /// User-initiated close of one tab: confirm first when the session is
+    /// transferring, running a script or pasting, then close.
+    /// </summary>
+    private async void RequestCloseTab(TabEntry tab)
+    {
+        try
+        {
+            if (SessionWork.Describe(tab.Session) is { } work)
+            {
+                bool ok = await ConfirmAsync(
+                    "关闭会话",
+                    $"会话「{tab.Profile.Name}」正在{work}，关闭会立即中断它。确定关闭吗？",
+                    "关闭");
+                if (!ok) return;
+                // The dialog can outlive the tab if another path closed it already.
+                if (!_tabs.Contains(tab)) return;
+            }
+            CloseTab(tab);
+        }
+        catch (Exception ex)
+        {
+            App.LogError("close tab", ex);
+        }
+    }
+
     private void CloseAllTabs()
     {
         foreach (var tab in _tabs.ToList())
@@ -284,7 +310,52 @@ public partial class MainWindow : Window
         TabStrip.Children.Clear();
     }
 
+    private bool _closeConfirmed;
+    private bool _closePromptOpen;
+
     private void MainWindow_Closing(object? sender, CancelEventArgs e)
+    {
+        if (!_closeConfirmed)
+        {
+            var busy = _tabs.FirstOrDefault(tab => SessionWork.Describe(tab.Session) is not null);
+            if (busy is not null)
+            {
+                e.Cancel = true;
+                if (!_closePromptOpen)
+                {
+                    _closePromptOpen = true;
+                    _ = ConfirmCloseWindowAsync(busy);
+                }
+                return;
+            }
+        }
+
+        ShutdownWindow();
+    }
+
+    /// <summary>Asks before a running transfer/script/paste is killed by the exit.</summary>
+    private async Task ConfirmCloseWindowAsync(TabEntry tab)
+    {
+        try
+        {
+            string work = SessionWork.Describe(tab.Session) ?? "任务";
+            bool ok = await ConfirmAsync(
+                "退出 Lumen",
+                $"会话「{tab.Profile.Name}」正在{work}，退出会立即中断它。确定退出吗？",
+                "退出");
+            _closePromptOpen = false;
+            if (!ok) return;
+            _closeConfirmed = true;
+            Close();
+        }
+        catch (Exception ex)
+        {
+            _closePromptOpen = false;
+            App.LogError("confirm close", ex);
+        }
+    }
+
+    private void ShutdownWindow()
     {
         SettingsService.Save(_settings);
         _pollTimer.Stop();
@@ -380,7 +451,7 @@ public partial class MainWindow : Window
         }
         if (ctrl && shift && e.Key == Key.W && _active is not null)
         {
-            CloseTab(_active);
+            RequestCloseTab(_active);
             e.Handled = true;
             return;
         }
