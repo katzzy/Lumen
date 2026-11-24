@@ -488,6 +488,13 @@
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource Brush.AccentSoft}" />
                         </Trigger>
+                        <!-- Keyboard focus needs its own ring: FocusVisualStyle is off
+                             for the flat look, and a focused-but-unselected row was
+                             indistinguishable from an unfocused one (X-01). -->
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Brush.Accent}" />
+                            <Setter TargetName="Bd" Property="BorderThickness" Value="1" />
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
