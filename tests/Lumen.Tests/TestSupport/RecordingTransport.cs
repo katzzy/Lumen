@@ -39,6 +39,9 @@ internal sealed class RecordingTransport : ITerminalTransport
 
     public void Emit(string text) => DataReceived?.Invoke(Encoding.UTF8.GetBytes(text));
 
+    /// <summary>Emits raw bytes so a test can split a multi-byte character across chunks.</summary>
+    public void Emit(ReadOnlySpan<byte> bytes) => DataReceived?.Invoke(bytes.ToArray());
+
     public void Dispose()
     {
         IsOpen = false;

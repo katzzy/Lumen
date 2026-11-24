@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -224,11 +225,8 @@ public sealed class TerminalSession : IDisposable
             if (_disposed) return;
             try
             {
-                int max = _encoding.GetMaxCharCount(data.Length);
-                var chars = new char[Math.Max(1, max)];
-                int count = _decoder.GetChars(data.Span, chars, flush: false);
-                if (count <= 0) return;
-                var text = new string(chars, 0, count);
+                var text = DecodeBlock(data.Span);
+                if (text.Length == 0) return;
                 if (!_sawNonAscii && ContainsNonAscii(text)) _sawNonAscii = true;
                 var detected = TryDetectVendor(text);
                 _log.Write(text);
@@ -271,6 +269,24 @@ public sealed class TerminalSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// Decodes one block. The scratch char[] comes from the shared pool: every
+    /// received chunk used to allocate one (code review TS-05); the string itself is
+    /// still needed because the parser, the echo buffer and the log consume it.
+    /// </summary>
+    private string DecodeBlock(ReadOnlySpan<byte> data)
+    {
+        char[] buffer = ArrayPool<char>.Shared.Rent(Math.Max(1, _encoding.GetMaxCharCount(data.Length)));
+        try
+        {
+            int count = _decoder.GetChars(data, buffer, flush: false);
+            return count > 0 ? new string(buffer, 0, count) : "";
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(buffer);
+        }
+    }
     /// <summary>Resets the decoder under the feed lock so no block decodes with a stale encoder.</summary>
     private void ResetDecoder()
     {
