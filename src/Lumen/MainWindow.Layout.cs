@@ -36,7 +36,7 @@ public partial class MainWindow
         UpdateToolbarDensity();
         ThroughputText.Visibility = ActualWidth >= UiMetrics.ThroughputVisibleWidth ? Visibility.Visible : Visibility.Collapsed;
         CursorText.Visibility = ActualWidth >= UiMetrics.CursorVisibilityWidth ? Visibility.Visible : Visibility.Collapsed;
-        StatusText.MaxWidth = Math.Clamp(ActualWidth - 360, UiMetrics.StatusTextMinWidth, UiMetrics.StatusTextMaxWidth);
+        StatusText.MaxWidth = Math.Clamp(ActualWidth - UiMetrics.StatusBarReservedWidth, UiMetrics.StatusTextMinWidth, UiMetrics.StatusTextMaxWidth);
 
         if (OverlayHost.Visibility == Visibility.Visible &&
             OverlayHost.Children.Count > 0 &&

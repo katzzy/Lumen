@@ -31,6 +31,9 @@ internal static class UiMetrics
     /// <summary>Workspace width below which the DTR/RTS/DSR indicators are hidden.</summary>
     public const double VeryTinyWorkspaceWidth = 480;
 
+    /// <summary>Width the status bar keeps for identity/throughput/cursor when sizing the message.</summary>
+    public const double StatusBarReservedWidth = 360;
+
     public const double StatusTextMinWidth = 160;
 
     public const double StatusTextMaxWidth = 540;
