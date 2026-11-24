@@ -14,7 +14,7 @@
     <!-- Keep normal builds framework-dependent; build.ps1 publishes with an
          explicit RID and self-contained flags for the release package. -->
     <PublishSingleFile>false</PublishSingleFile>
-    <Version>1.4.1</Version>
+    <Version>1.5.0</Version>
     <Company>Lumen</Company>
     <Product>Lumen Terminal</Product>
     <Description>为网络运维打造的 Windows 串口控制台</Description>

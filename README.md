@@ -4,7 +4,7 @@ Lumen 是一个 Windows 串口终端，用于交换机、路由器、防火墙�
 
 ![Lumen Terminal](screenshot.png)
 
-## 未发布
+## 1.5.0 更新
 
 - 脚本 `expect` 只接受 `@毫秒` 形式设置超时，行尾数字不再被当成超时；超时默认中止脚本，`expect?` / `expect!?` 可选择继续。`send` / `sendline` 原样发送首尾空格，`\^` 可发送字面量 `^`。
   - **旧脚本迁移**：把超时从行尾移到模式前面，例如 `expect Switch# 5` 改为 `expect @5000 Switch#`（不带 `@` 时默认 10 秒）；希望超时后继续执行后续步骤，把 `expect` 换成 `expect?`（字面量匹配用 `expect!?`）。
