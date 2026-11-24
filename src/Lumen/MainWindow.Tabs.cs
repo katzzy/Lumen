@@ -49,6 +49,7 @@ public partial class MainWindow
             {
                 Session = session,
                 TerminalFontSize = profile.FontSize > 0 ? profile.FontSize : _settings.FontSize,
+                DefaultFontSize = _settings.FontSize,
                 TerminalFontFamily = _settings.FontFamily,
                 FixedColumns = profile.TerminalColumns
             };

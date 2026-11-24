@@ -193,6 +193,9 @@ public sealed partial class TerminalView : FrameworkElement
         }
     }
 
+    /// <summary>Font size that the configured default restores to (Ctrl+0).</summary>
+    public double DefaultFontSize { get; set; } = 14;
+
     public double TerminalFontSize
     {
         get => _fontSize;
@@ -499,7 +502,7 @@ public sealed partial class TerminalView : FrameworkElement
         }
         if (ctrl && e.Key == Key.D0)
         {
-            TerminalFontSize = 14;
+            TerminalFontSize = DefaultFontSize;
             e.Handled = true;
             return;
         }
