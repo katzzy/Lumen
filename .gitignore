@@ -19,3 +19,6 @@ dist/
 # Editors
 .idea/
 .vscode/
+
+# Review working documents: kept locally, deliberately not shipped with the repo
+docs/review/
