@@ -35,7 +35,7 @@ public sealed class UiSmokeTests
                     SessionProfile.CreateDefault(), new List<SerialPortInfo>(), isNew: true);
                 _ = new Lumen.Views.NamedPipeConnectView();
                 _ = new Lumen.Views.AutomationView(SessionProfile.CreateDefault());
-                _ = new Lumen.MainWindow(new AppSettings(), new SessionStore(), Array.Empty<string>());
+                _ = new Lumen.MainWindow(new AppSettings(), new SessionStore(TestTemp.NewFile("sessions", ".json")), Array.Empty<string>());
                 using (var demoSpan = new TerminalSession(
                            SessionProfile.CreateDefault("ui transfer", "ui"), new DemoTransport(), new AppSettings()))
                 {
