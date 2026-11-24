@@ -38,7 +38,7 @@
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,0,22,0">
                 <StackPanel Margin="0,2,0,16">
                     <TextBlock Text="输入格式" Style="{StaticResource Text.Section}" Margin="0,4,0,8" />
-                    <ComboBox x:Name="ModeBox"
+                    <ComboBox x:Name="ModeBox" AutomationProperties.Name="发送格式"
                               Height="34"
                               SelectionChanged="ModeBox_SelectionChanged" />
                     <TextBlock x:Name="ModeHint"
@@ -47,7 +47,7 @@
                                TextWrapping="Wrap"
                                Margin="2,6,0,12" />
 
-                    <TextBox x:Name="InputBox"
+                    <TextBox x:Name="InputBox" AutomationProperties.Name="发送内容"
                              Height="112"
                              AcceptsReturn="True"
                              TextWrapping="NoWrap"

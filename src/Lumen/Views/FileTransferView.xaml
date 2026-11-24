@@ -46,7 +46,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock Text="协议" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <ComboBox x:Name="ProtocolBox" Height="34" />
+                            <ComboBox x:Name="ProtocolBox" AutomationProperties.Name="传输协议" Height="34" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="方向" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
@@ -62,7 +62,7 @@
                             <ColumnDefinition Width="6" />
                             <ColumnDefinition Width="72" />
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="PathBox" Height="34" VerticalContentAlignment="Top" />
+                        <TextBox x:Name="PathBox" AutomationProperties.Name="文件路径" Height="34" VerticalContentAlignment="Top" />
                         <Button Grid.Column="2"
                                 Content="浏览…"
                                 Style="{StaticResource BtnSecondary}"

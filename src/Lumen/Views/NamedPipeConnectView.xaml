@@ -41,7 +41,7 @@
                         <ColumnDefinition Width="6" />
                         <ColumnDefinition Width="34" />
                     </Grid.ColumnDefinitions>
-                    <ComboBox x:Name="PipeBox"
+                    <ComboBox x:Name="PipeBox" AutomationProperties.Name="命名管道名称"
                               Height="34"
                               IsEditable="True"
                               IsTextSearchEnabled="False"

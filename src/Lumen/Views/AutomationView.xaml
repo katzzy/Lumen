@@ -43,7 +43,7 @@
                                   HorizontalAlignment="Right"
                                   Foreground="{StaticResource Brush.TextSecondary}" />
                     </Grid>
-                    <TextBox x:Name="ScriptBox"
+                    <TextBox x:Name="ScriptBox" AutomationProperties.Name="会话脚本"
                              Height="138"
                              AcceptsReturn="True"
                              TextWrapping="NoWrap"
@@ -65,7 +65,7 @@
                                Foreground="{StaticResource Brush.TextMuted}"
                                TextWrapping="Wrap"
                                Margin="2,0,0,6" />
-                    <TextBox x:Name="ExpectBox"
+                    <TextBox x:Name="ExpectBox" AutomationProperties.Name="等待规则"
                              Height="118"
                              AcceptsReturn="True"
                              TextWrapping="NoWrap"
@@ -82,7 +82,7 @@
                                Foreground="{StaticResource Brush.TextMuted}"
                                TextWrapping="Wrap"
                                Margin="2,0,0,6" />
-                    <TextBox x:Name="HighlightBox"
+                    <TextBox x:Name="HighlightBox" AutomationProperties.Name="高亮规则"
                              Height="108"
                              AcceptsReturn="True"
                              TextWrapping="NoWrap"

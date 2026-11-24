@@ -11,7 +11,7 @@
     <Color x:Key="Color.BorderSoft">#1C222C</Color>
     <Color x:Key="Color.Text">#E7ECF5</Color>
     <Color x:Key="Color.TextSecondary">#9AA4B8</Color>
-    <Color x:Key="Color.TextMuted">#6B7488</Color>
+    <Color x:Key="Color.TextMuted">#8A94A8</Color>
     <Color x:Key="Color.Accent">#4C8DFF</Color>
     <Color x:Key="Color.AccentSoft">#1D3154</Color>
     <Color x:Key="Color.Green">#3FB950</Color>

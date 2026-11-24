@@ -47,11 +47,11 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock Text="会话名称" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="NameBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="NameBox" AutomationProperties.Name="会话名称" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="分组" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="GroupBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="GroupBox" AutomationProperties.Name="分组" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                     </Grid>
 
@@ -62,7 +62,7 @@
                             <ColumnDefinition Width="8" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ComboBox x:Name="VendorBox" Height="34" SelectionChanged="VendorBox_SelectionChanged">
+                        <ComboBox x:Name="VendorBox" AutomationProperties.Name="厂商" Height="34" SelectionChanged="VendorBox_SelectionChanged">
                             <ComboBox.ItemTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding DisplayName}" FontSize="13" />
@@ -92,13 +92,13 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock Text="连接类型" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <ComboBox x:Name="TransportBox"
+                            <ComboBox x:Name="TransportBox" AutomationProperties.Name="连接类型"
                                       Height="34"
                                       SelectionChanged="TransportBox_SelectionChanged" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="命名管道（如 com_1 或 \\.\pipe\com_1）" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="PipeNameBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="PipeNameBox" AutomationProperties.Name="命名管道" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                     </Grid>
 
@@ -118,7 +118,7 @@
                                     <ColumnDefinition Width="6" />
                                     <ColumnDefinition Width="34" />
                                 </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="PortBox" Height="34" />
+                                <ComboBox x:Name="PortBox" AutomationProperties.Name="串口端口" Height="34" />
                                 <Button Grid.Column="2"
                                         Style="{StaticResource BtnSecondary}"
                                         FontFamily="{StaticResource Font.Icons}"
@@ -135,11 +135,11 @@
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="波特率" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="BaudBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="BaudBox" AutomationProperties.Name="波特率" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                         <StackPanel Grid.Column="4">
                             <TextBlock Text="数据位" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <ComboBox x:Name="DataBitsBox" Height="34" />
+                            <ComboBox x:Name="DataBitsBox" AutomationProperties.Name="数据位" Height="34" />
                         </StackPanel>
                     </Grid>
 
@@ -153,15 +153,15 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock Text="校验" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <ComboBox x:Name="ParityBox" Height="34" />
+                            <ComboBox x:Name="ParityBox" AutomationProperties.Name="校验" Height="34" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="停止位" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <ComboBox x:Name="StopBitsBox" Height="34" />
+                            <ComboBox x:Name="StopBitsBox" AutomationProperties.Name="停止位" Height="34" />
                         </StackPanel>
                         <StackPanel Grid.Column="4">
                             <TextBlock Text="流控" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <ComboBox x:Name="FlowBox" Height="34" />
+                            <ComboBox x:Name="FlowBox" AutomationProperties.Name="流控" Height="34" />
                         </StackPanel>
                     </Grid>
 
@@ -178,7 +178,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock Text="编码" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <ComboBox x:Name="EncodingBox" Height="34" />
+                            <ComboBox x:Name="EncodingBox" AutomationProperties.Name="编码" Height="34" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="日志目录（留空使用默认）" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
@@ -188,7 +188,7 @@
                                     <ColumnDefinition Width="6" />
                                     <ColumnDefinition Width="34" />
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="LogDirBox" Height="34" VerticalContentAlignment="Top" />
+                                <TextBox x:Name="LogDirBox" AutomationProperties.Name="日志目录" Height="34" VerticalContentAlignment="Top" />
                                 <Button Grid.Column="2"
                                         Style="{StaticResource BtnSecondary}"
                                         Padding="0"
@@ -203,11 +203,11 @@
                         </StackPanel>
                         <StackPanel Grid.Column="4">
                             <TextBlock Text="字号" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="FontSizeBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="FontSizeBox" AutomationProperties.Name="字号" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                         <StackPanel Grid.Column="6">
                             <TextBlock Text="终端列宽" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <ComboBox x:Name="ColumnsBox" Height="34" />
+                            <ComboBox x:Name="ColumnsBox" AutomationProperties.Name="终端列宽" Height="34" />
                         </StackPanel>
                     </Grid>
 
@@ -223,7 +223,7 @@
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="粘贴行延迟 (ms)" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="PasteDelayBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="PasteDelayBox" AutomationProperties.Name="粘贴行延迟" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                     </Grid>
 
@@ -238,15 +238,15 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock Text="Break 脉冲 (ms)" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="BreakDurationBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="BreakDurationBox" AutomationProperties.Name="Break 脉冲宽度" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="粘贴字符延迟 (ms)" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="SendCharDelayBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="SendCharDelayBox" AutomationProperties.Name="粘贴字符延迟" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                         <StackPanel Grid.Column="4">
                             <TextBlock Text="回显超时 (ms)" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="EchoTimeoutBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="EchoTimeoutBox" AutomationProperties.Name="回显超时" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                     </Grid>
 
@@ -263,7 +263,7 @@
                     <TextBlock Text="连接后自动发送（每行一条，可留空）"
                                Style="{StaticResource Text.Section}"
                                Margin="0,10,0,8" />
-                    <TextBox x:Name="InitCommandsBox"
+                    <TextBox x:Name="InitCommandsBox" AutomationProperties.Name="连接后自动发送的命令"
                              Height="64"
                              AcceptsReturn="True"
                              TextWrapping="NoWrap"
@@ -299,12 +299,13 @@
                                             <ColumnDefinition Width="4" />
                                             <ColumnDefinition Width="24" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                        <TextBox AutomationProperties.Name="快捷命令名称" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
                                                  Height="30"
                                                  Padding="8,5"
                                                  VerticalContentAlignment="Top"
                                                  ToolTip="按钮名称" />
                                         <TextBox Grid.Column="2"
+                                                 AutomationProperties.Name="快捷命令内容"
                                                  Text="{Binding Command, UpdateSourceTrigger=PropertyChanged}"
                                                  Height="30"
                                                  Padding="8,5"

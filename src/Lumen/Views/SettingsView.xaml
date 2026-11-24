@@ -44,11 +44,11 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock Text="字体" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <ComboBox x:Name="FontFamilyBox" Height="34" />
+                            <ComboBox x:Name="FontFamilyBox" AutomationProperties.Name="字体" Height="34" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="字号" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="FontSizeBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="FontSizeBox" AutomationProperties.Name="字号" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                     </Grid>
 
@@ -60,11 +60,11 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock Text="回滚缓冲区（行）" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="ScrollbackBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="ScrollbackBox" AutomationProperties.Name="回滚缓冲区行数" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="默认粘贴延迟 (ms)" Style="{StaticResource Text.Muted}" Margin="2,0,0,5" />
-                            <TextBox x:Name="PasteDelayBox" Height="34" VerticalContentAlignment="Top" />
+                            <TextBox x:Name="PasteDelayBox" AutomationProperties.Name="默认粘贴延迟" Height="34" VerticalContentAlignment="Top" />
                         </StackPanel>
                     </Grid>
 
@@ -76,7 +76,7 @@
                             <ColumnDefinition Width="6" />
                             <ColumnDefinition Width="34" />
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="LogRootBox" Height="34" VerticalContentAlignment="Top" />
+                        <TextBox x:Name="LogRootBox" AutomationProperties.Name="日志根目录" Height="34" VerticalContentAlignment="Top" />
                         <Button Grid.Column="2"
                                 Style="{StaticResource BtnSecondary}"
                                 Padding="0"

@@ -200,9 +200,19 @@ public partial class MainWindow : Window
             ? session.Profile.RawLog ? "● 原始日志" : "● 日志记录中"
             : "○ 未记录";
         LogText.Foreground = session.IsLogging ? Res("Brush.Green") : Res("Brush.TextMuted");
-        StatusDot.Background = session.IsConnected
+        bool connected = session.IsConnected;
+        bool connecting = _active.Connecting || session.IsReconnecting;
+        StatusDot.Background = connected
             ? Res("Brush.Green")
-            : _active.Connecting || session.IsReconnecting ? Res("Brush.Amber") : Res("Brush.Red");
+            : connecting ? Res("Brush.Amber") : Brushes.Transparent;
+        StatusDot.BorderBrush = ConnectionStateText.IsHollow(connected, connecting)
+            ? Res("Brush.Red")
+            : Brushes.Transparent;
+        StatusDot.BorderThickness = new Thickness(
+            ConnectionStateText.IsHollow(connected, connecting) ? 1.2 : 0);
+        string stateText = ConnectionStateText.Describe(connected, connecting, session.IsReconnecting);
+        StatusDot.ToolTip = stateText;
+        System.Windows.Automation.AutomationProperties.SetName(StatusDot, $"连接状态：{stateText}");
     }
 
     private void EnsureBaudRate(int baud)

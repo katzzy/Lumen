@@ -308,9 +308,19 @@ public partial class MainWindow
         tab.TitleText.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         tab.CloseButton.Opacity = active ? 0.9 : 0.45;
 
-        tab.Dot.Background = tab.Session.IsConnected
+        // Colour plus shape plus text: a hollow ring means "not connected", so the
+        // state survives a colour-blind user and screen readers (X-02).
+        bool connected = tab.Session.IsConnected;
+        bool connecting = tab.Connecting || tab.Session.IsReconnecting;
+        bool hollow = ConnectionStateText.IsHollow(connected, connecting);
+        tab.Dot.Background = connected
             ? Res("Brush.Green")
-            : tab.Connecting || tab.Session.IsReconnecting ? Res("Brush.Amber") : Res("Brush.TextMuted");
+            : connecting ? Res("Brush.Amber") : Brushes.Transparent;
+        tab.Dot.BorderBrush = hollow ? Res("Brush.TextMuted") : Brushes.Transparent;
+        tab.Dot.BorderThickness = new Thickness(hollow ? 1.2 : 0);
+        string state = ConnectionStateText.Describe(connected, connecting, tab.Session.IsReconnecting);
+        tab.Dot.ToolTip = state;
+        System.Windows.Automation.AutomationProperties.SetName(tab.Dot, $"连接状态：{state}");
 
         if (active)
         {
