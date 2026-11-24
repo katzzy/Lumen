@@ -145,62 +145,50 @@ public static class FileTransferEngine
         progress?.Report(new TransferProgress(total, total, blocks, retries, "发送完成"));
     }
 
+    /// <summary>
+    /// Mutable state of one receive, so the loop, the block handler and the finalizer
+    /// can be separate methods instead of one 200-line body (code review T-07).
+    /// </summary>
+    private sealed class ReceiveState
+    {
+        public bool Ymodem;
+        public bool Checksum;
+        public bool TargetIsDirectory;
+        public string FinalPath = "";
+        public string PartPath = "";
+        public bool First = true;
+        public bool HeaderDone;
+        public int ExpectedBlock = 1;
+        public int Blocks;
+        public int Retries;
+        public int ConsecutiveErrors;
+        public long Received;
+        public long Total;
+        public FileStream? Stream;
+    }
+
     private static async Task ReceiveAsync(
         TransferOptions options,
         ITransferChannel channel,
         IProgress<TransferProgress>? progress,
         CancellationToken token)
     {
-        bool ymodem = options.Protocol == TransferProtocol.Ymodem;
-        bool checksum = options.Protocol == TransferProtocol.XmodemChecksum;
-
-        // A directory target is resolved later: the YMODEM header carries the
-        // sender's file name. Data goes to a .part file so a cancelled or failed
-        // transfer never truncates an existing file.
-        bool targetIsDirectory = Directory.Exists(options.FilePath);
-        string finalPath = targetIsDirectory
-            ? Path.Combine(options.FilePath, DefaultFileName)
-            : options.FilePath;
-        string partPath = finalPath + PartSuffix;
-
-        bool first = true;
-        bool headerDone = !ymodem;
-        int expectedBlock = 1;
-        int blocks = 0;
-        int retries = 0;
-        int consecutiveErrors = 0;
-        long received = 0;
-        long total = 0;
-        FileStream? stream = null;
-
-        async Task RetryAsync()
-        {
-            if (++consecutiveErrors > MaxConsecutiveErrors)
-            {
-                throw new TransferException("连续收到损坏的数据块，传输已中止。");
-            }
-            retries++;
-            // Let the line fall quiet first, otherwise the NAK answers a stale
-            // byte of the damaged block instead of the sender's retransmission.
-            await DrainInputAsync(channel, token).ConfigureAwait(false);
-            await WriteByteAsync(channel, NAK, token).ConfigureAwait(false);
-        }
-
+        var state = CreateReceiveState(options);
         try
         {
             while (true)
             {
                 token.ThrowIfCancellationRequested();
 
-                int header = first
-                    ? await ReceiveHandshakeAsync(channel, checksum, token).ConfigureAwait(false)
+                int header = state.First
+                    ? await ReceiveHandshakeAsync(channel, state.Checksum, token).ConfigureAwait(false)
                     : await ReadByteAsync(channel, ResponseTimeoutFor(0, options), token).ConfigureAwait(false);
-                first = false;
+                state.First = false;
 
                 if (header < 0)
                 {
                     // One silent block is a lost packet, not a dead transfer.
-                    await RetryAsync().ConfigureAwait(false);
+                    await RetryAsync(channel, state, token).ConfigureAwait(false);
                     continue;
                 }
 
@@ -210,14 +198,14 @@ public static class FileTransferEngine
                     {
                         throw new TransferException("发送方已取消传输。");
                     }
-                    await RetryAsync().ConfigureAwait(false);
+                    await RetryAsync(channel, state, token).ConfigureAwait(false);
                     continue;
                 }
 
                 if (header == EOT)
                 {
                     await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
-                    if (ymodem)
+                    if (state.Ymodem)
                     {
                         await FinishYmodemReceiveAsync(channel, options, token).ConfigureAwait(false);
                     }
@@ -226,129 +214,213 @@ public static class FileTransferEngine
 
                 if (header != SOH && header != STX)
                 {
-                    await RetryAsync().ConfigureAwait(false);
+                    await RetryAsync(channel, state, token).ConfigureAwait(false);
                     continue;
                 }
 
-                int dataSize = header == STX ? BlockSizeLarge : BlockSizeSmall;
-                var packet = await ReadPacketAsync(channel, dataSize, checksum, token).ConfigureAwait(false);
-                if (packet is null || !packet.Value.CrcValid)
-                {
-                    await RetryAsync().ConfigureAwait(false);
-                    continue;
-                }
-
-                var value = packet.Value;
-                consecutiveErrors = 0;
-
-                if (ymodem && !headerDone && value.Sequence == 0)
-                {
-                    if (value.Data.Length == 0 || value.Data[0] == 0)
-                    {
-                        await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
-                        headerDone = true;
-                        break;
-                    }
-
-                    ParseYmodemHeader(value.Data, out var fileName, out total);
-                    if (targetIsDirectory)
-                    {
-                        // Header names come from the peer: keep the file name only.
-                        finalPath = Path.Combine(options.FilePath, SanitizeReceivedName(fileName));
-                        partPath = finalPath + PartSuffix;
-                    }
-
-                    headerDone = true;
-                    await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
-                    await WriteByteAsync(channel, CRC_REQUEST, token).ConfigureAwait(false);
-                    progress?.Report(new TransferProgress(
-                        0, total, blocks, retries, $"接收 {Path.GetFileName(finalPath)}…"));
-                    continue;
-                }
-
-                if (value.Sequence == (byte)expectedBlock)
-                {
-                    stream ??= OpenPart(partPath);
-                    int writeCount = value.Data.Length;
-                    if (total > 0)
-                    {
-                        writeCount = (int)Math.Min(writeCount, Math.Max(0, total - received));
-                    }
-
-                    if (writeCount > 0)
-                    {
-                        await stream.WriteAsync(value.Data.AsMemory(0, writeCount), token).ConfigureAwait(false);
-                        received += writeCount;
-                    }
-
-                    expectedBlock = (expectedBlock + 1) & 0xFF;
-                    blocks++;
-                    await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
-                    progress?.Report(new TransferProgress(
-                        received, total, blocks, retries,
-                        total > 0 ? $"已接收 {received}/{total} 字节" : $"已接收 {received} 字节"));
-                }
-                else if (value.Sequence == ((expectedBlock - 1) & 0xFF))
-                {
-                    // The sender missed our ACK; repeat it without writing the block again.
-                    await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
-                }
-                else
-                {
-                    await RetryAsync().ConfigureAwait(false);
-                }
+                bool batchDone = await ReceiveBlockAsync(
+                    options, channel, progress, state, header == STX, token).ConfigureAwait(false);
+                if (batchDone) break;
             }
 
-            if (stream is not null)
-            {
-                await stream.FlushAsync(token).ConfigureAwait(false);
-                await stream.DisposeAsync().ConfigureAwait(false);
-                stream = null;
-            }
-            else
-            {
-                // Header-only YMODEM batch: the receiver still expects a file.
-                Directory.CreateDirectory(Path.GetDirectoryName(partPath) ?? ".");
-                await File.WriteAllBytesAsync(partPath, Array.Empty<byte>(), token).ConfigureAwait(false);
-            }
-
-            // XMODEM carries no size, so the last block is padded with SUB bytes.
-            long padding = 0;
-            if (!ymodem)
-            {
-                padding = await TrimTrailingSubAsync(partPath, token).ConfigureAwait(false);
-            }
-
-            File.Move(partPath, finalPath, overwrite: true);
-            if (padding > 0)
-            {
-                progress?.Report(new TransferProgress(
-                    received - padding, received - padding, blocks, retries,
-                    $"接收完成（已去掉 {padding} 字节填充）"));
-                return;
-            }
+            await FinalizeReceiveAsync(progress, state, token).ConfigureAwait(false);
         }
         catch
         {
-            if (stream is not null)
+            if (state.Stream is not null)
             {
                 try
                 {
-                    await stream.DisposeAsync().ConfigureAwait(false);
+                    await state.Stream.DisposeAsync().ConfigureAwait(false);
                 }
                 catch
                 {
                     // ignore
                 }
-                stream = null;
+                state.Stream = null;
             }
-            TryDelete(partPath);
+            TryDelete(state.PartPath);
             throw;
         }
-
-        progress?.Report(new TransferProgress(
-            received, total > 0 ? total : received, blocks, retries, "接收完成"));
     }
+
+    private static ReceiveState CreateReceiveState(TransferOptions options)
+    {
+        // A directory target is resolved later: the YMODEM header carries the
+        // sender's file name. Data goes to a .part file so a cancelled or failed
+        // transfer never truncates an existing file.
+        bool targetIsDirectory = Directory.Exists(options.FilePath);
+        string finalPath = targetIsDirectory
+            ? Path.Combine(options.FilePath, DefaultFileName)
+            : options.FilePath;
+        return new ReceiveState
+        {
+            Ymodem = options.Protocol == TransferProtocol.Ymodem,
+            Checksum = options.Protocol == TransferProtocol.XmodemChecksum,
+            TargetIsDirectory = targetIsDirectory,
+            FinalPath = finalPath,
+            PartPath = finalPath + PartSuffix,
+            HeaderDone = options.Protocol != TransferProtocol.Ymodem
+        };
+    }
+
+    /// <summary>NAKs the sender after draining stale bytes; too many in a row aborts.</summary>
+    private static async Task RetryAsync(
+        ITransferChannel channel,
+        ReceiveState state,
+        CancellationToken token)
+    {
+        if (++state.ConsecutiveErrors > MaxConsecutiveErrors)
+        {
+            throw new TransferException("连续收到损坏的数据块，传输已中止。");
+        }
+        state.Retries++;
+        // Let the line fall quiet first, otherwise the NAK answers a stale byte of
+        // the damaged block instead of the sender's retransmission.
+        await DrainInputAsync(channel, token).ConfigureAwait(false);
+        await WriteByteAsync(channel, NAK, token).ConfigureAwait(false);
+    }
+
+    /// <summary>Reads and acknowledges one data block; true when a YMODEM batch ended.</summary>
+    private static async Task<bool> ReceiveBlockAsync(
+        TransferOptions options,
+        ITransferChannel channel,
+        IProgress<TransferProgress>? progress,
+        ReceiveState state,
+        bool large,
+        CancellationToken token)
+    {
+        int dataSize = large ? BlockSizeLarge : BlockSizeSmall;
+        var packet = await ReadPacketAsync(channel, dataSize, state.Checksum, token).ConfigureAwait(false);
+        if (packet is null || !packet.Value.CrcValid)
+        {
+            await RetryAsync(channel, state, token).ConfigureAwait(false);
+            return false;
+        }
+
+        var value = packet.Value;
+        state.ConsecutiveErrors = 0;
+
+        if (state.Ymodem && !state.HeaderDone && value.Sequence == 0)
+        {
+            return await ReceiveYmodemHeaderAsync(options, channel, progress, state, value, token)
+                .ConfigureAwait(false);
+        }
+
+        if (value.Sequence == (byte)state.ExpectedBlock)
+        {
+            state.Stream ??= OpenPart(state.PartPath);
+            int writeCount = value.Data.Length;
+            if (state.Total > 0)
+            {
+                writeCount = (int)Math.Min(writeCount, Math.Max(0, state.Total - state.Received));
+            }
+
+            if (writeCount > 0)
+            {
+                await state.Stream.WriteAsync(value.Data.AsMemory(0, writeCount), token).ConfigureAwait(false);
+                state.Received += writeCount;
+            }
+
+            state.ExpectedBlock = (state.ExpectedBlock + 1) & 0xFF;
+            state.Blocks++;
+            await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+            progress?.Report(new TransferProgress(
+                state.Received,
+                state.Total,
+                state.Blocks,
+                state.Retries,
+                state.Total > 0
+                    ? $"已接收 {state.Received}/{state.Total} 字节"
+                    : $"已接收 {state.Received} 字节"));
+        }
+        else if (value.Sequence == ((state.ExpectedBlock - 1) & 0xFF))
+        {
+            // The sender missed our ACK; repeat it without writing the block again.
+            await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+        }
+        else
+        {
+            await RetryAsync(channel, state, token).ConfigureAwait(false);
+        }
+        return false;
+    }
+
+    /// <summary>Handles a YMODEM header block; true when an empty header closed the batch.</summary>
+    private static async Task<bool> ReceiveYmodemHeaderAsync(
+        TransferOptions options,
+        ITransferChannel channel,
+        IProgress<TransferProgress>? progress,
+        ReceiveState state,
+        Packet value,
+        CancellationToken token)
+    {
+        if (value.Data.Length == 0 || value.Data[0] == 0)
+        {
+            await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+            state.HeaderDone = true;
+            return true;
+        }
+
+        ParseYmodemHeader(value.Data, out var fileName, out var total);
+        state.Total = total;
+        if (state.TargetIsDirectory)
+        {
+            // Header names come from the peer: keep the file name only.
+            state.FinalPath = Path.Combine(options.FilePath, SanitizeReceivedName(fileName));
+            state.PartPath = state.FinalPath + PartSuffix;
+        }
+
+        state.HeaderDone = true;
+        await WriteByteAsync(channel, ACK, token).ConfigureAwait(false);
+        await WriteByteAsync(channel, CRC_REQUEST, token).ConfigureAwait(false);
+        progress?.Report(new TransferProgress(
+            0, state.Total, state.Blocks, state.Retries, $"接收 {Path.GetFileName(state.FinalPath)}…"));
+        return false;
+    }
+
+    /// <summary>Flushes the part file, trims XMODEM padding and moves it into place.</summary>
+    private static async Task FinalizeReceiveAsync(
+        IProgress<TransferProgress>? progress,
+        ReceiveState state,
+        CancellationToken token)
+    {
+        if (state.Stream is not null)
+        {
+            await state.Stream.FlushAsync(token).ConfigureAwait(false);
+            await state.Stream.DisposeAsync().ConfigureAwait(false);
+            state.Stream = null;
+        }
+        else
+        {
+            // Header-only YMODEM batch: the receiver still expects a file.
+            Directory.CreateDirectory(Path.GetDirectoryName(state.PartPath) ?? ".");
+            await File.WriteAllBytesAsync(state.PartPath, Array.Empty<byte>(), token).ConfigureAwait(false);
+        }
+
+        // XMODEM carries no size, so the last block is padded with SUB bytes.
+        long padding = 0;
+        if (!state.Ymodem)
+        {
+            padding = await TrimTrailingSubAsync(state.PartPath, token).ConfigureAwait(false);
+        }
+
+        File.Move(state.PartPath, state.FinalPath, overwrite: true);
+        progress?.Report(padding > 0
+            ? new TransferProgress(
+                state.Received - padding,
+                state.Received - padding,
+                state.Blocks,
+                state.Retries,
+                $"接收完成（已去掉 {padding} 字节填充）")
+            : new TransferProgress(
+                state.Received,
+                state.Total > 0 ? state.Total : state.Received,
+                state.Blocks,
+                state.Retries,
+                "接收完成"));
+    }
+
 
     private static FileStream OpenPart(string partPath)
     {
