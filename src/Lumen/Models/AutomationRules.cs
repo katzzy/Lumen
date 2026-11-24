@@ -231,7 +231,9 @@ public static class AutomationTextParser
         var lines = new List<string>
         {
             "# 每行：模式 => 发送内容；前缀 ! 字面量，+ 可重复触发",
+            "# 模式按正则处理且忽略大小写；需要区分大小写时在模式前加 (?-i)",
             "# 行首特殊字符用 \\ 转义；可选 @expect 行设置 appendEnter/cooldown/enabled",
+            "# 带选项的规则写成两行：先写 @expect cooldown=5，下一行写 Password: => admin",
             "# 示例：Password: => admin"
         };
         foreach (var rule in rules)
@@ -397,7 +399,9 @@ public static class AutomationTextParser
         var lines = new List<string>
         {
             "# 每行：模式 => #RRGGBB；前缀 ! 字面量",
+            "# 模式按正则处理且忽略大小写；需要区分大小写时在模式前加 (?-i)",
             "# 行首特殊字符用 \\ 转义；可选 @highlight 行设置 enabled",
+            "# 带选项的规则写成两行：先写 @highlight enabled=false，下一行写 ERROR|fail => #F85149",
             "# 示例：ERROR|fail => #F85149"
         };
         foreach (var rule in rules)
