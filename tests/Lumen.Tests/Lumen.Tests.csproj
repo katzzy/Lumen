@@ -1,13 +1,31 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
-    <!-- Framework-dependent like the app project; a self-contained copy per test
-         run only slowed builds down by ~60 MB. -->
+    <!-- Framework-dependent like the app project; test projects are libraries and
+         are not published, so the old self-contained copy is not needed. -->
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <!-- The long serial/reflow scenarios are synchronous by design and rely on
+         blocking waits; xUnit's async-only guidance does not apply here. -->
+    <NoWarn>$(NoWarn);xUnit1031</NoWarn>
+    <!-- VSTest's testhost calls Process.EnableRaisingEvents on vstest.console at
+         startup. In restricted/sandboxed sessions that handle cannot be opened and
+         testhost aborts before running a single test. This is the TestPlatform's
+         own opt-out of the parent-exit watchdog (see Microsoft.TestPlatform.TestHost.targets). -->
+    <_MSTestEnableParentProcessQuery>false</_MSTestEnableParentProcessQuery>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.2" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lumen\Lumen.csproj" />
