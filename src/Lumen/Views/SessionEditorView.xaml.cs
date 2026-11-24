@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using Lumen.Models;
 using Lumen.Serial;
+using Lumen.Services;
 using Microsoft.Win32;
 
 namespace Lumen.Views;

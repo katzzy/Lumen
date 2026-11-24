@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
+using Lumen.Models;
 
-namespace Lumen.Models;
+namespace Lumen.Services;
 
 public static class VendorCatalog
 {
@@ -122,7 +123,6 @@ public static class VendorCatalog
         PromptPattern = @"^[A-Za-z0-9_.\-]+[>#]\s*$",
         DetectPatterns = new[]
         {
-            @"Ruijie\s+Networks",
             @"RGOS",
             @"Ruijie"
         },
@@ -191,7 +191,6 @@ public static class VendorCatalog
         DetectPatterns = new[]
         {
             @"Juniper\s+Networks",
-            @"JUNOS",
             @"Junos"
         },
         Notes = "Junos 操作模式。",
@@ -238,8 +237,7 @@ public static class VendorCatalog
         DetectPatterns = new[]
         {
             @"Aruba",
-            @"ProCurve",
-            @"ArubaOS"
+            @"ProCurve"
         },
         Notes = "",
         QuickCommands = Commands(
@@ -362,14 +360,11 @@ public static class VendorCatalog
         foreach (var vendor in All)
         {
             if (vendor.Id is "auto" or "generic") continue;
-            foreach (var pattern in vendor.DetectPatterns)
+            // Compiled once per vendor (VendorProfile caches them) instead of
+            // building a Regex for every chunk.
+            foreach (var pattern in vendor.CompiledDetectPatterns)
             {
-                // Patterns are compile-time constants; an invalid one is a bug in
-                // this catalog, not something a user can trigger.
-                if (Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-                {
-                    return vendor;
-                }
+                if (pattern.IsMatch(text)) return vendor;
             }
         }
         return null;
