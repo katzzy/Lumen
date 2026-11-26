@@ -1,698 +1,673 @@
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Data;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
-using Lumen.Controls;
-using Lumen.Models;
+using Lumen.Core;
 using Lumen.Serial;
-using Lumen.Services;
-using Lumen.Terminal;
-using Lumen.Views;
 using Microsoft.Win32;
 
 namespace Lumen;
 
 public partial class MainWindow : Window
 {
-    private readonly SessionStore _store;
-    private readonly string[] _args;
-    private readonly ObservableCollection<SessionProfile> _sessions;
-    private readonly ICollectionView _sessionsView;
-    private readonly List<TabEntry> _tabs = new();
-    private readonly ObservableCollection<int> _baudRates = new()
+    private static readonly Geometry MaximizeIcon = Geometry.Parse("M 3,3 H 13 V 13 H 3 Z");
+    private static readonly Geometry RestoreIcon = Geometry.Parse("M 3,6 H 10 V 13 H 3 Z M 6,4 V 3 H 13 V 10 H 12");
+    private sealed class Workspace(SessionProfile profile)
     {
-        300, 1200, 2400, 4800, 9600, 19200, 38400, 57600,
-        115200, 230400, 460800, 921600, 1500000, 2000000, 3000000, 4000000
-    };
-    private readonly DispatcherTimer _pollTimer;
-    private readonly DispatcherTimer _deviceRefreshTimer;
-    private AppSettings _settings;
-    private IReadOnlyList<SerialPortInfo> _ports = Array.Empty<SerialPortInfo>();
-    private TabEntry? _active;
-    private IntPtr _hwnd;
-    private HwndSource? _hwndSource;
-    private bool _suppressToggle;
-    private bool _suppressBaud;
-    private bool _broadcast;
-    private bool _sidebarCollapsed;
-    private bool? _sidebarManualState;
-    private bool _lastNarrowLayout;
-    private string _completionPrefix = "";
-    private string _completionLast = "";
-    private int _completionIndex;
-    private bool _completionActive;
-    private CancellationTokenSource? _findSearchCts;
-    /// <summary>The query the current match list was built for, per tab.</summary>
-    private string? _findQuery;
-    private object? _findScope;
+        public SessionProfile Profile = profile;
+        public Guid SavedProfileId = profile.Id;
+        public Session Session = new(profile.Encoding, profile.History);
+        public bool Demo, Hex;
+        public long? Offset;
+        public readonly LineInput Input = new();
+        private (int Manual, long Link) feedbackStamp;
+        private string? linkFeedback;
+        public int ManualGeneration;
+        public (int Manual, long Link) Stamp => (ManualGeneration, Session.ConnectionGeneration);
+        public string Feedback => feedbackStamp == Stamp ? linkFeedback ?? "" : "";
+        public void Report((int Manual, long Link) stamp, string? message)
+        {
+            if (stamp != Stamp) return;
+            feedbackStamp = stamp;
+            linkFeedback = message;
+        }
+        public readonly List<string> History = [];
+        public int HistoryPosition;
+        public CancellationTokenSource? Transfer, Script;
+        public TransferProgress? Progress;
+        public long SearchRow = -1;
+        public int SearchColumn = -1;
+        public string SearchQuery = "";
+    }
 
-    public MainWindow(AppSettings settings, SessionStore store, string[] args)
+    private readonly DispatcherTimer render = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(33) };
+    private readonly DispatcherTimer deviceUpdate = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(350) };
+    private string? storePath;
+    private Workspace? active;
+    private readonly HashSet<Task> pendingUiWork = [];
+    private string[] devices = [];
+    private SessionProfile[] saved = [];
+    private PortNotifications? notifications;
+    private bool changingScroll, closing, canClose;
+    private int portGeneration;
+
+    public MainWindow()
     {
-        _settings = settings;
-        _store = store;
-        _args = args;
-
         InitializeComponent();
-
-        BaudCombo.ItemsSource = _baudRates;
-
-        _sessions = new ObservableCollection<SessionProfile>(_store.Sessions);
-        _sessionsView = CollectionViewSource.GetDefaultView(_sessions);
-        _sessionsView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(SessionProfile.Group)));
-        _sessionsView.Filter = item => FilterSession(item as SessionProfile);
-        SessionList.ItemsSource = _sessionsView;
-
-        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-        _pollTimer.Tick += (_, _) => UpdateStatusBar();
-
-        _deviceRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
-        _deviceRefreshTimer.Tick += (_, _) =>
+        Console.TextInput += TerminalTextInput;
+        Console.PreviewKeyDown += TerminalKey;
+        Console.ViewportChanged += (_, _) => SyncScroll();
+        Console.ContextMenu = Menu(
+            ("Copy selection", () => Copy()), ("Paste", () => Paste()),
+            ("Select visible", () => { Console.SelectVisible(); return Task.CompletedTask; }));
+        InputMethod.SetIsInputMethodSuspended(Console, false);
+        AddTab(new());
+        SourceInitialized += (_, _) => notifications = new(this, () => { deviceUpdate.Stop(); deviceUpdate.Start(); });
+        StateChanged += (_, _) =>
         {
-            _deviceRefreshTimer.Stop();
-            RefreshPorts();
+            bool maximized = WindowState == WindowState.Maximized;
+            MaximizeGlyph.Data = maximized ? RestoreIcon : MaximizeIcon;
+            MaximizeButton.ToolTip = maximized ? "Restore" : "Maximize";
+            AutomationProperties.SetName(MaximizeButton, (string)MaximizeButton.ToolTip);
         };
-
-        SourceInitialized += MainWindow_SourceInitialized;
-        Loaded += MainWindow_Loaded;
-        StateChanged += MainWindow_StateChanged;
-        SizeChanged += (_, _) => UpdateResponsiveLayout();
-        Closing += MainWindow_Closing;
-        PreviewKeyDown += MainWindow_PreviewKeyDown;
-
-        RefreshPorts();
-        UpdateSessionCount();
-        UpdateEmptyState();
-        UpdateToolbar();
-        UpdateToolbarDensity();
-        VersionLabel.Text = $"Lumen {App.VersionText}";
-        // The XAML documents the default sidebar width; this keeps it in sync with the
-        // constant the responsive code compares against.
-        SidebarColumn.Width = new GridLength(UiMetrics.SidebarWidth);
+        deviceUpdate.Tick += async (_, _) => { deviceUpdate.Stop(); await Run(RefreshPorts); };
+        render.Tick += (_, _) => Refresh();
+        ContentRendered += FirstRender;
+        Closing += CloseWindow;
     }
 
-    private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    private void MinimizeClick(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
+
+    private void MaximizeClick(object sender, RoutedEventArgs e)
     {
-        _pollTimer.Start();
-        UpdateResponsiveLayout();
-        HandleStartupArgs();
+        if (WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(this);
+        else SystemCommands.MaximizeWindow(this);
     }
 
-    private void HandleStartupArgs()
+    private void WindowCloseClick(object sender, RoutedEventArgs e) => SystemCommands.CloseWindow(this);
+
+    private void WindowResized(object sender, SizeChangedEventArgs e)
     {
-        bool demo = _args.Any(a => a.Equals("--demo", StringComparison.OrdinalIgnoreCase))
-                    || File.Exists(Path.Combine(AppPaths.ExeDirectory, "demo.flag"));
-        if (demo)
-        {
-            OpenDemoSession();
-            return;
-        }
-
-        var port = GetArg("--port");
-        if (!string.IsNullOrWhiteSpace(port))
-        {
-            var profile = SessionProfile.CreateDefault($"{port} 控制台", "快速连接");
-            profile.Id = "quick-" + port;
-            if (port.StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase) ||
-                port.StartsWith("pipe:", StringComparison.OrdinalIgnoreCase))
-            {
-                profile.TransportKind = SessionTransportKind.NamedPipe;
-                profile.PipeName = NamedPipeTransport.NormalizePipeName(port);
-                profile.Name = $"管道 · {profile.PipeName}";
-            }
-            else
-            {
-                profile.Serial.PortName = port;
-            }
-            if (int.TryParse(GetArg("--baud"), out int baud)) profile.Serial.BaudRate = baud;
-            ApplySettingsDefaults(profile);
-            _ = StartSessionAsync(profile, CreateTransport(profile));
-            return;
-        }
-
-        var sessionId = GetArg("--session");
-        if (!string.IsNullOrWhiteSpace(sessionId))
-        {
-            var profile = _sessions.FirstOrDefault(s => s.Id == sessionId);
-            if (profile is not null) _ = StartSessionAsync(profile, CreateTransport(profile));
-        }
+        if (SavedLabel is not null)
+            SavedLabel.Visibility = e.NewSize.Width >= 600 ? Visibility.Visible : Visibility.Collapsed;
+        if (AppMark is not null)
+            AppMark.Visibility = e.NewSize.Width >= 570 ? Visibility.Visible : Visibility.Collapsed;
+        if (Tabs is not null) RequestTabLayout();
     }
 
-    private static ITerminalTransport CreateTransport(SessionProfile profile) =>
-        profile.TransportKind == SessionTransportKind.NamedPipe
-            ? new NamedPipeTransport(profile.PipeName)
-            : new SerialConnection(profile.Serial, profile.AutoReconnect);
+    private bool tabLayoutRequested;
 
-    private void ApplySettingsDefaults(SessionProfile profile)
+    private void RequestTabLayout()
     {
-        profile.AutoLog = _settings.AutoLog;
-        profile.RawLog = _settings.RawLog;
-        profile.AutoReconnect = _settings.AutoReconnect;
-        profile.FontSize = _settings.FontSize;
+        if (tabLayoutRequested) return;
+        tabLayoutRequested = true;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            tabLayoutRequested = false;
+            double brandWidth = AppMark.Visibility == Visibility.Visible ? AppMark.ActualWidth + AppMark.Margin.Right : 0;
+            double room = TitleBar.ActualWidth - CaptionControls.ActualWidth - TitleTools.ActualWidth -
+                TitleTools.Margin.Right - brandWidth - NewButton.ActualWidth;
+            var items = Tabs.Items.OfType<TabItem>().ToArray();
+            const double startWidth = 90;
+            var starter = items.FirstOrDefault(tab => tab.Uid == "HOME");
+            bool reserveStarter = starter is not null && items.Length > 1 && room >= startWidth * items.Length;
+            double max = reserveStarter
+                ? Math.Clamp(Math.Floor((room - startWidth) / (items.Length - 1)), 78, 220)
+                : Math.Clamp(Math.Floor(room / Math.Max(1, items.Length)), 78, 220);
+            foreach (var tab in items) tab.MaxWidth = reserveStarter && ReferenceEquals(tab, starter) ? startWidth : max;
+            Tabs.UpdateLayout();
+            (Tabs.SelectedItem as TabItem)?.BringIntoView();
+        }, DispatcherPriority.Loaded);
     }
 
-    private string? GetArg(string name)
+    private async void FirstRender(object? sender, EventArgs args)
     {
-        for (int i = 0; i < _args.Length - 1; i++)
-        {
-            if (_args[i].Equals(name, StringComparison.OrdinalIgnoreCase)) return _args[i + 1];
-        }
-        return null;
+        ContentRendered -= FirstRender;
+        if (CheckDiagnostics()) return;
+        render.Start();
+        Console.Focus();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        _ = Run(RefreshPorts);
+        await Run(LoadSaved);
     }
 
-    private void OpenDemoSession()
+    private Workspace AddTab(SessionProfile profile, bool demo = false)
     {
-        var profile = SessionProfile.CreateDefault("演示会话 · Cisco C2960", "演示");
-        profile.Id = "demo-session";
-        profile.Serial.PortName = "DEMO";
-        profile.Serial.BaudRate = 9600;
-        profile.AutoLog = false;
-        profile.FontSize = _settings.FontSize;
-        _ = StartSessionAsync(profile, new DemoTransport());
+        var tab = new Workspace(profile) { Demo = demo };
+        var item = new TabItem { Tag = tab };
+        UpdateTabHeading(item, tab);
+        item.PreviewMouseRightButtonUp += TabMenuClick;
+        Tabs.Items.Add(item);
+        Tabs.SelectedItem = item;
+        return tab;
     }
 
-    private void UpdateStatusBar()
+    private static void UpdateTabHeading(TabItem item, Workspace tab)
     {
-        if (_active is null)
-        {
-            ThroughputText.Text = "";
-            CursorText.Text = "";
-            LogText.Text = "○ 未记录";
-            UpdateSerialPins(null);
-            return;
-        }
-
-        var session = _active.Session;
-        UpdateSerialPins(session);
-        var buffer = session.Buffer;
-        ThroughputText.Text = $"RX {FormatBytes(session.BytesReceived)}    TX {FormatBytes(session.BytesSent)}";
-        CursorText.Text = $"{buffer.Columns} × {buffer.Rows}  ·  {buffer.CursorRow + 1},{buffer.CursorCol + 1}";
-        LogText.Text = session.IsLogging
-            ? session.Profile.RawLog ? "● 原始日志" : "● 日志记录中"
-            : "○ 未记录";
-        LogText.Foreground = session.IsLogging ? Res("Brush.Green") : Res("Brush.TextMuted");
-        bool connected = session.IsConnected;
-        bool connecting = _active.Connecting || session.IsReconnecting;
-        StatusDot.Background = connected
-            ? Res("Brush.Green")
-            : connecting ? Res("Brush.Amber") : Brushes.Transparent;
-        StatusDot.BorderBrush = ConnectionStateText.IsHollow(connected, connecting)
-            ? Res("Brush.Red")
-            : Brushes.Transparent;
-        StatusDot.BorderThickness = new Thickness(
-            ConnectionStateText.IsHollow(connected, connecting) ? 1.2 : 0);
-        string stateText = ConnectionStateText.Describe(connected, connecting, session.IsReconnecting);
-        StatusDot.ToolTip = stateText;
-        System.Windows.Automation.AutomationProperties.SetName(StatusDot, $"连接状态：{stateText}");
+        bool start = !tab.Demo && tab.Profile.Ssh is null && tab.Profile.Port.Length == 0 && tab.Profile.Name == "New session";
+        item.Header = start ? "Start" : tab.Profile.Name;
+        item.Uid = start ? "HOME" : tab.Demo ? "DEMO" : tab.Profile.Ssh is not null ? "SSH" : "COM";
+        item.ToolTip = start ? "Start a session" : $"{item.Uid} · {tab.Profile.Name}";
+        AutomationProperties.SetName(item, (string)item.ToolTip);
     }
 
-    private void EnsureBaudRate(int baud)
+    private void TabsWheel(object sender, MouseWheelEventArgs e)
     {
-        if (baud <= 0 || _baudRates.Contains(baud)) return;
-        int index = 0;
-        while (index < _baudRates.Count && _baudRates[index] < baud) index++;
-        _baudRates.Insert(index, baud);
-    }
-
-    private void UpdateSerialPins(TerminalSession? session)
-    {
-        if (session?.Transport is SerialConnection serial && serial.TryGetPins(out var pins))
-        {
-            DsrText.Text = pins.Dsr ? "DSR ●" : "DSR ○";
-            DsrText.Foreground = pins.Dsr ? Res("Brush.Green") : Res("Brush.TextMuted");
-            DsrText.ToolTip = $"DSR {(pins.Dsr ? "高" : "低")} · CTS {(pins.Cts ? "高" : "低")} · DCD {(pins.Carrier ? "高" : "低")}";
-            return;
-        }
-
-        DsrText.Text = "DSR —";
-        DsrText.Foreground = Res("Brush.TextMuted");
-        DsrText.ToolTip = "DSR 输入信号状态（仅串口）";
-    }
-
-    private static string FormatBytes(long bytes)
-    {
-        if (bytes < 1024) return $"{bytes} B";
-        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.0} KB";
-        return $"{bytes / (1024.0 * 1024.0):0.0} MB";
-    }
-
-    private void SetStatus(string message, bool error = false)
-    {
-        // The dot belongs to the connection state (see UpdateStatusBar); a message
-        // that recoloured it was overwritten 500 ms later anyway.
-        StatusText.Text = message;
-        StatusText.Foreground = error ? Res("Brush.Red") : Res("Brush.TextSecondary");
-    }
-
-    private Brush Res(string key) => (Brush)FindResource(key);
-
-    private void CloseTab(TabEntry tab)
-    {
-        tab.Session.Dispose();
-        TerminalPanes.Children.Remove(tab.Container);
-        TabStrip.Children.Remove(tab.Header);
-        _tabs.Remove(tab);
-
-        if (ReferenceEquals(_active, tab))
-        {
-            _active = null;
-            if (_tabs.Count > 0) ActivateTab(_tabs[^1]);
-            else
-            {
-                _broadcast = false;
-                SetCommandBarVisible(false);
-                UpdateToolbar();
-                UpdateEmptyState();
-                SetStatus("就绪");
-            }
-        }
-        else
-        {
-            // Broadcast counts and the menu state may depend on the closed tab.
-            UpdateToolbar();
-        }
-        UpdateSessionCount();
-    }
-
-    /// <summary>
-    /// User-initiated close of one tab: confirm first when the session is
-    /// transferring, running a script or pasting, then close.
-    /// </summary>
-    private async void RequestCloseTab(TabEntry tab)
-    {
-        try
-        {
-            if (SessionWork.Describe(tab.Session) is { } work)
-            {
-                bool ok = await ConfirmAsync(
-                    "关闭会话",
-                    $"会话「{tab.Profile.Name}」正在{work}，关闭会立即中断它。确定关闭吗？",
-                    "关闭");
-                if (!ok) return;
-                // The dialog can outlive the tab if another path closed it already.
-                if (!_tabs.Contains(tab)) return;
-            }
-            CloseTab(tab);
-        }
-        catch (Exception ex)
-        {
-            App.LogError("close tab", ex);
-        }
-    }
-
-    private void CloseAllTabs()
-    {
-        foreach (var tab in _tabs.ToList())
-        {
-            tab.Session.Dispose();
-        }
-        _tabs.Clear();
-        TerminalPanes.Children.Clear();
-        TabStrip.Children.Clear();
-    }
-
-    private bool _closeConfirmed;
-    private bool _closePromptOpen;
-
-    private void MainWindow_Closing(object? sender, CancelEventArgs e)
-    {
-        if (!_closeConfirmed)
-        {
-            var busy = _tabs.FirstOrDefault(tab => SessionWork.Describe(tab.Session) is not null);
-            if (busy is not null)
-            {
-                e.Cancel = true;
-                if (!_closePromptOpen)
-                {
-                    _closePromptOpen = true;
-                    _ = ConfirmCloseWindowAsync(busy);
-                }
-                return;
-            }
-        }
-
-        ShutdownWindow();
-    }
-
-    /// <summary>Asks before a running transfer/script/paste is killed by the exit.</summary>
-    private async Task ConfirmCloseWindowAsync(TabEntry tab)
-    {
-        try
-        {
-            string work = SessionWork.Describe(tab.Session) ?? "任务";
-            bool ok = await ConfirmAsync(
-                "退出 Lumen",
-                $"会话「{tab.Profile.Name}」正在{work}，退出会立即中断它。确定退出吗？",
-                "退出");
-            _closePromptOpen = false;
-            if (!ok) return;
-            _closeConfirmed = true;
-            Close();
-        }
-        catch (Exception ex)
-        {
-            _closePromptOpen = false;
-            App.LogError("confirm close", ex);
-        }
-    }
-
-    private void ShutdownWindow()
-    {
-        SettingsService.Save(_settings);
-        _pollTimer.Stop();
-        _deviceRefreshTimer.Stop();
-        _hwndSource?.RemoveHook(WndProc);
-        _hwndSource = null;
-        CloseAllTabs();
-    }
-
-    private void MainWindow_StateChanged(object? sender, EventArgs e)
-    {
-        bool maximized = WindowState == WindowState.Maximized;
-        MaximizeButton.Content = maximized ? "\uE923" : "\uE922";
-        RootBorder.Margin = maximized ? new Thickness(7) : new Thickness(0);
-    }
-
-    private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ChangedButton != MouseButton.Left) return;
-        if (e.ClickCount == 2)
-        {
-            ToggleMaximize();
-            e.Handled = true;
-            return;
-        }
-        if (FindAncestor<Button>(e.OriginalSource as DependencyObject) is not null) return;
-        try
-        {
-            DragMove();
-        }
-        catch
-        {
-            // drag can fail while maximizing
-        }
-    }
-
-    private static T? FindAncestor<T>(DependencyObject? current) where T : DependencyObject
-    {
-        while (current is not null)
-        {
-            if (current is T typed) return typed;
-            current = current is ContentElement content
-                ? ContentOperations.GetParent(content) ?? (content as FrameworkContentElement)?.Parent
-                : VisualTreeHelper.GetParent(current);
-        }
-        return null;
-    }
-
-    private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        if (OverlayHost.Visibility == Visibility.Visible) return;
-
-        bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
-        bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
-
-        if (ctrl && shift && e.Key == Key.E)
-        {
-            Automation_Click(sender, e);
-            e.Handled = true;
-            return;
-        }
-        if (ctrl && shift && e.Key == Key.K)
-        {
-            SetCommandBarVisible(CommandBar.Visibility != Visibility.Visible);
-            e.Handled = true;
-            return;
-        }
-        if (ctrl && shift && e.Key == Key.L && _active is not null)
-        {
-            ToggleSessionLock(_active);
-            e.Handled = true;
-            return;
-        }
-        if (ctrl && shift && e.Key == Key.B)
-        {
-            SetBroadcast(!_broadcast);
-            e.Handled = true;
-            return;
-        }
-        // Ctrl+P prints; Ctrl+Shift+P is left to the terminal so the device
-        // receives ^P (Cisco IOS: previous command).
-        if (ctrl && !shift && e.Key == Key.P)
-        {
-            Print_Click(sender, e);
-            e.Handled = true;
-            return;
-        }
-        if (ctrl && shift && e.Key == Key.T)
-        {
-            NewSession_Click(sender, e);
-            e.Handled = true;
-            return;
-        }
-        if (ctrl && shift && e.Key == Key.W && _active is not null)
-        {
-            RequestCloseTab(_active);
-            e.Handled = true;
-            return;
-        }
-        if (ctrl && e.Key == Key.Tab)
-        {
-            CycleTab(shift ? -1 : 1);
-            e.Handled = true;
-            return;
-        }
-        if (ctrl && shift && e.Key == Key.H)
-        {
-            SendBytes_Click(sender, e);
-            e.Handled = true;
-            return;
-        }
-        if (ctrl && e.Key >= Key.D1 && e.Key <= Key.D9)
-        {
-            int index = e.Key - Key.D1;
-            if (index < _tabs.Count)
-            {
-                ActivateTab(_tabs[index]);
-                e.Handled = true;
-            }
-            return;
-        }
-        if (e.Key == Key.F11)
-        {
-            ToggleMaximize();
-            e.Handled = true;
-        }
-    }
-
-    private void CycleTab(int direction)
-    {
-        if (_tabs.Count == 0) return;
-        int index = _active is null ? 0 : _tabs.IndexOf(_active);
-        index = (index + direction + _tabs.Count) % _tabs.Count;
-        ActivateTab(_tabs[index]);
-    }
-
-    private void TabScroll_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        if (TabScroll.ScrollableWidth <= 0) return;
-        TabScroll.ScrollToHorizontalOffset(TabScroll.HorizontalOffset - e.Delta);
+        if (Tabs.Template.FindName("TabScroll", Tabs) is not ScrollViewer scroll || scroll.ScrollableWidth <= 0) return;
+        scroll.ScrollToHorizontalOffset(scroll.HorizontalOffset - e.Delta);
         e.Handled = true;
     }
 
-    private void ToggleMaximize() =>
-        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-
-    private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
-
-    private void Maximize_Click(object sender, RoutedEventArgs e) => ToggleMaximize();
-
-    private void Close_Click(object sender, RoutedEventArgs e) => Close();
-
-    private void RefreshPorts_Click(object sender, RoutedEventArgs e)
+    private void TabSelected(object sender, SelectionChangedEventArgs e)
     {
-        RefreshPorts();
-        SetStatus(_ports.Count > 0 ? $"已发现 {_ports.Count} 个串口" : "未检测到串口设备");
+        if (!ReferenceEquals(e.Source, Tabs) || Tabs.SelectedItem is not TabItem { Tag: Workspace next }) return;
+        if (active is { } old)
+        {
+            if (old.Input.Mode == PromptMode.Password) old.Input.Reset();
+            old.Offset = Console.Following ? null : Console.Offset;
+        }
+        active = next;
+        RequestTabLayout();
+        Console.Bind(next.Session, next.Hex, next.Profile.Highlights, next.Offset);
+        SearchPanel.Visibility = Visibility.Collapsed;
+        Refresh(force: true);
+        if (IsLoaded) Console.Focus();
     }
 
-    private void RefreshPorts()
+    private async Task RefreshPorts()
     {
-        var previous = _ports;
-        _ports = SerialPortEnumerator.GetPorts();
+        int generation = ++portGeneration;
+        string[] found = await Task.Run(WindowsSerial.Ports);
+        if (generation != portGeneration || closing) return;
+        devices = found;
+    }
 
-        var openPort = _active?.Profile.Serial.PortName;
-        if (!string.IsNullOrWhiteSpace(openPort) &&
-            previous.Any(p => p.PortName.Equals(openPort, StringComparison.OrdinalIgnoreCase)) &&
-            !_ports.Any(p => p.PortName.Equals(openPort, StringComparison.OrdinalIgnoreCase)))
+    private async Task Connect(Workspace tab)
+    {
+        tab.Report(tab.Stamp, null);
+        if (tab.Session.State != SessionState.Offline)
         {
-            SetStatus($"{openPort} 已断开，等待设备重新插入…", true);
+            tab.ManualGeneration++;
+            tab.Input.Reset();
+            await tab.Session.StopAsync();
+            return;
         }
-
-        var selectedPort = (PortCombo.SelectedItem as SerialPortInfo)?.PortName;
-        if (_ports.Count == 0)
+        if (tab.Profile.Ssh is not null)
         {
-            PortCombo.ItemTemplate = null;
-            PortCombo.DisplayMemberPath = null;
-            PortCombo.ItemsSource = new[] { "未检测到串口" };
-            PortCombo.SelectedIndex = 0;
-            PortHint.Text = "请检查 USB 转串口驱动是否安装";
+            PreparePassword(tab);
+            return;
         }
+        if (!tab.Demo && tab.Profile.Port.Length == 0) throw new InvalidOperationException("Select a COM port first.");
+        tab.ManualGeneration++;
+        tab.Input.Reset();
+        if (tab.Demo)
+            await tab.Session.StartAsync(_ => ValueTask.FromResult<IConnection>(new DemoConnection(
+                encoding: tab.Profile.Encoding)), false);
         else
         {
-            PortCombo.DisplayMemberPath = null;
-            PortCombo.ItemTemplate = (DataTemplate)FindResource("PortItemTemplate");
-            PortCombo.ItemsSource = _ports;
-            var selected = _ports.FirstOrDefault(p => p.PortName == selectedPort) ?? _ports[0];
-            PortCombo.SelectedItem = selected;
-            PortHint.Text = string.IsNullOrEmpty(selected.KindLabel)
-                ? selected.DisplayName
-                : $"{selected.DisplayName} · {selected.KindLabel}";
-        }
-        QuickConnectButton.IsEnabled = _ports.Count > 0;
-    }
-
-    private void PortCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (PortCombo.SelectedItem is SerialPortInfo port)
-        {
-            PortHint.Text = string.IsNullOrEmpty(port.KindLabel)
-                ? port.DisplayName
-                : $"{port.DisplayName} · {port.KindLabel}";
-        }
-    }
-
-    private void QuickConnect_Click(object sender, RoutedEventArgs e)
-    {
-        if (PortCombo.SelectedItem is not SerialPortInfo port)
-        {
-            SetStatus("未检测到串口设备，请检查 USB 转串口驱动", true);
-            return;
-        }
-
-        if (!int.TryParse(BaudText.Text.Trim(), out int baud) ||
-            baud < SerialConfig.MinBaudRate || baud > SerialConfig.MaxBaudRate)
-        {
-            SetStatus(
-                $"波特率无效，请输入 {SerialConfig.MinBaudRate} - {SerialConfig.MaxBaudRate} 之间的数值",
-                true);
-            BaudText.Focus();
-            BaudText.SelectAll();
-            return;
-        }
-
-        var busy = FindBusyTabForEndpoint(SessionTransportKind.Serial, port.PortName);
-        if (busy is not null)
-        {
-            ActivateTab(busy);
-            if (busy.Profile.Serial.BaudRate != baud)
+            await tab.Session.StartAsync(token =>
             {
-                SetStatus($"该串口已在标签中打开（{busy.Profile.Serial.BaudRate} baud），请先关闭标签再切换波特率", true);
-            }
+                token.ThrowIfCancellationRequested();
+                var profile = Volatile.Read(ref tab.Profile);
+                return WindowsSerial.OpenAsync(profile.Port, profile.Settings, token);
+            }, tab.Profile.Reconnect);
+        }
+        Console.Focus();
+    }
+
+    private Task ConnectFromMenu(Workspace tab)
+    {
+        if (tab.Session.State == SessionState.Offline && !tab.Demo && tab.Profile.Ssh is null && tab.Profile.Port.Length == 0)
+            return NewSession();
+        return Connect(tab);
+    }
+
+    private void TabMenuClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not TabItem item) return;
+        e.Handled = true;
+        ShowTabMenu(item, PlacementMode.MousePoint);
+    }
+
+    private void ShowTabMenu(TabItem item, PlacementMode placement)
+    {
+        if (item.Tag is not Workspace tab) return;
+        var menu = TabActionsMenu(item, tab);
+        OpenMenu(item, menu, placement);
+    }
+
+    private ContextMenu TabActionsMenu(TabItem item, Workspace tab) => Menu(
+        (tab.Session.State == SessionState.Offline ? "Connect" : "Disconnect", async () =>
+        {
+            Tabs.SelectedItem = item;
+            await Run(() => ConnectFromMenu(tab));
+        }),
+        ("Session settings…", async () =>
+        {
+            Tabs.SelectedItem = item;
+            await Run(() => EditSessionSettings(tab));
+        }),
+        ("Save session", async () =>
+        {
+            Tabs.SelectedItem = item;
+            await Run(() => SaveProfile(tab));
+        }),
+        ("-", () => Task.CompletedTask),
+        ("Close tab", () => CloseTab(item)));
+
+    private async void DemoClick(object sender, RoutedEventArgs e) => await Run(OpenDemo);
+
+    private async Task OpenDemo()
+    {
+        var tab = AddTab(new("Memory demo", Reconnect: false), demo: true);
+        await Connect(tab);
+    }
+
+    private async void NewClick(object sender, RoutedEventArgs e) => await Run(NewSession);
+
+    private async void CloseTabClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: TabItem item }) await CloseTab(item);
+    }
+
+    private async Task CloseTab(TabItem item)
+    {
+        if (item.Tag is not Workspace tab) return;
+        await Run(async () =>
+        {
+            tab.Transfer?.Cancel();
+            tab.Script?.Cancel();
+            tab.Input.Reset();
+            await tab.Session.StopAsync();
+            Tabs.Items.Remove(item);
+            if (Tabs.Items.Count == 0) AddTab(new());
+            RequestTabLayout();
+        });
+    }
+
+    private async Task EditSessionSettings(Workspace tab)
+    {
+        if (tab.Session.State != SessionState.Offline)
+            throw new InvalidOperationException("Disconnect to edit the profile. The session menu has live baud and line controls.");
+        var profile = tab.Profile.Ssh is null ? Form.Edit(this, tab.Profile, devices) : Form.EditSsh(this, tab.Profile);
+        if (profile is null) return;
+        if (tab.Profile.Encoding != profile.Encoding || tab.Profile.History != profile.History)
+        {
+            await tab.Session.StopAsync();
+            tab.ManualGeneration++;
+            tab.Session = new(profile.Encoding, profile.History) { Locked = tab.Session.Locked };
+            tab.Offset = null;
+        }
+        tab.Profile = profile;
+        var item = Tabs.Items.OfType<TabItem>().FirstOrDefault(candidate => ReferenceEquals(candidate.Tag, tab));
+        if (item is not null) UpdateTabHeading(item, tab);
+        if (ReferenceEquals(active, tab)) Console.Bind(tab.Session, tab.Hex, profile.Highlights, tab.Offset);
+        tab.Report(tab.Stamp, "Session settings updated.");
+    }
+
+    private void ToggleLock(Workspace tab)
+    {
+        tab.Session.Locked = !tab.Session.Locked;
+        if (tab.Session.Locked) tab.Script?.Cancel();
+        tab.Report(tab.Stamp, tab.Session.Locked ? "Session locked. Sending is disabled." : "Session unlocked.");
+        Refresh(force: true);
+    }
+
+    private void ToggleHex(Workspace tab)
+    {
+        tab.Hex = !tab.Hex;
+        tab.Offset = null;
+        Console.Bind(tab.Session, tab.Hex, tab.Profile.Highlights, null);
+        Console.Focus();
+        Refresh(force: true);
+    }
+
+    private void Refresh(bool force = false)
+    {
+        if (active is not { } tab || closing) return;
+        Console.UpdateViewport(force);
+        SyncScroll();
+        var state = tab.Session.State;
+        Query.Tag = tab.Hex ? "Find hexadecimal bytes" : "Find in scrollback";
+        DrawPrompt(tab);
+        EmptyState.Visibility = state == SessionState.Offline && tab.Session.Received == 0 && !tab.Demo &&
+            tab.Profile.Ssh is null && tab.Profile.Port.Length == 0 && tab.Input.Mode == PromptMode.None
+            ? Visibility.Visible : Visibility.Collapsed;
+        string target = tab.Profile.Ssh is { } endpoint ? "SSH " + endpoint.Display : tab.Demo ? "Memory loopback" : tab.Profile.Port;
+        if (tab.Profile.Ssh is null && !tab.Demo && tab.Profile.Port.Length != 0)
+        {
+            var settings = tab.Profile.Settings;
+            string stop = settings.StopBits switch { StopBits.OneAndHalf => "1.5", StopBits.Two => "2", _ => "1" };
+            target += $"  /  {settings.Baud} baud · {settings.DataBits}{settings.Parity.ToString()[0]}{stop}";
+        }
+        string status = state == SessionState.Online ? $"{target}  /  {tab.Profile.Encoding}" :
+            target.Length == 0 ? state.ToString() : $"{state}  /  {target}";
+        if (tab.Hex) status += "  /  Hex";
+        if (tab.Session.Locked) status += "  /  Locked";
+        string details = string.Join("   ·   ", new[] { tab.Session.Detail, tab.Feedback, tab.Session.LogError }
+            .Where(x => !string.IsNullOrWhiteSpace(x)));
+        string message = details.Length == 0 ? status : status + "   ·   " + details;
+        string tone = state switch
+        {
+            SessionState.Online => "Online",
+            SessionState.Connecting or SessionState.Retrying => "Warning",
+            _ when tab.Session.Detail.Length > 0 => "Error",
+            _ => "Muted"
+        };
+        if (!Equals(StatusDot.Tag, tone))
+        {
+            StatusDot.Tag = tone;
+            StatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, tone);
+        }
+        if (Status.Text != message)
+        {
+            Status.Text = message;
+            if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+                UIElementAutomationPeer.CreatePeerForElement(Status)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+        Counters.Text = $"RX {tab.Session.Received:N0} B";
+        TransferBar.Visibility = tab.Transfer is null ? Visibility.Collapsed : Visibility.Visible;
+        if (tab.Progress is { } progress)
+        {
+            TransferProgressBar.IsIndeterminate = progress.Total is null;
+            TransferProgressBar.Maximum = Math.Max(1, progress.Total ?? 1);
+            TransferProgressBar.Value = Math.Min(TransferProgressBar.Maximum, progress.Bytes);
+            TransferText.Text = $"{progress.Bytes:N0} B · {progress.Retries} retries";
+        }
+    }
+
+    private void SyncScroll()
+    {
+        if (changingScroll || Scroll is null) return;
+        changingScroll = true;
+        try
+        {
+            var (first, last) = Console.Bounds();
+            Scroll.Minimum = first;
+            Scroll.Maximum = last;
+            Scroll.ViewportSize = Console.VisibleRows;
+            Scroll.LargeChange = Console.VisibleRows;
+            Scroll.Value = Console.Offset;
+            Scroll.Visibility = first == last ? Visibility.Hidden : Visibility.Visible;
+        }
+        finally { changingScroll = false; }
+    }
+
+    private void ScrollChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!changingScroll && Console is not null) Console.ScrollTo((long)e.NewValue);
+    }
+
+    private async Task Run(Func<Task> task)
+    {
+        if (closing) return;
+        var tab = active;
+        var stamp = tab?.Stamp ?? default;
+        Task? pending = null;
+        try
+        {
+            pending = task();
+            pendingUiWork.Add(pending);
+            await pending;
+        }
+        catch (OperationCanceledException ex) { tab?.Report(stamp, "Canceled. " + ex.Message); }
+        catch (Exception ex) { tab?.Report(stamp, ex.Message); }
+        finally { if (pending is not null) pendingUiWork.Remove(pending); }
+        Refresh(force: true);
+    }
+
+    private async void TerminalTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (e.Handled || active is not { } tab || e.Text.Length == 0 || char.IsControl(e.Text[0])) return;
+        e.Handled = true;
+        if (HasPrompt(tab))
+        {
+            tab.Input.Insert(e.Text);
+            DrawPrompt(tab);
             return;
         }
-
-        var profile = SessionProfile.CreateDefault($"{port.PortName} · {baud}", "快速连接");
-        profile.Id = $"quick-{port.PortName}-{baud}";
-        profile.Serial.PortName = port.PortName;
-        profile.Serial.BaudRate = baud;
-        ApplySettingsDefaults(profile);
-        _ = StartSessionAsync(profile, CreateTransport(profile));
+        await Run(() => TerminalSend(e.Text));
     }
 
-    private TabEntry? FindBusyTabForEndpoint(SessionTransportKind kind, string endpoint)
+    private async Task TerminalSend(string text)
     {
-        return _tabs.FirstOrDefault(t =>
-            (t.Connecting || t.Session.IsConnected || t.Session.IsReconnecting) &&
-            t.Profile.TransportKind == kind &&
-            string.Equals(t.Profile.DisplayPort, endpoint, StringComparison.OrdinalIgnoreCase));
+        if (active is not { } tab) return;
+        var stamp = tab.Stamp;
+        try { await tab.Session.SendAsync(tab.Session.Encoding.GetBytes(text)); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { throw new IOException("Send failed. " + ex.Message, ex); }
+        if (tab.Feedback.StartsWith("Send failed.", StringComparison.Ordinal)) tab.Report(stamp, null);
     }
 
-    private void Reconnect_Click(object sender, RoutedEventArgs e)
+    private async void TerminalKey(object sender, KeyEventArgs e)
     {
-        var tab = _active;
-        if (tab is null || tab.Profile.Id == "demo-session") return;
+        if (active is not { } tab || e.Key is Key.ImeProcessed or Key.DeadCharProcessed or Key.System) return;
+        var modifiers = Keyboard.Modifiers;
+        string? data;
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.C)
+        { e.Handled = true; await Run(Copy); return; }
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.V ||
+            modifiers == ModifierKeys.Shift && e.Key == Key.Insert)
+        { e.Handled = true; await Run(Paste); return; }
+        if ((HasPrompt(tab) || tab.Profile.Ssh is not null && tab.Session.State == SessionState.Connecting) &&
+            (modifiers == ModifierKeys.Control && e.Key == Key.C || modifiers == ModifierKeys.None &&
+                e.Key is Key.Escape or Key.Enter or Key.Back or Key.Delete or Key.Home or Key.End or Key.Left or Key.Right or Key.Up or Key.Down))
+        {
+            e.Handled = true;
+            await Run(() => PromptKey(tab, e.Key, modifiers));
+            return;
+        }
+        if (modifiers == ModifierKeys.Shift && e.Key is Key.PageDown or Key.PageUp)
+        {
+            Console.ScrollTo(Console.Offset + (e.Key == Key.PageUp ? -Console.VisibleRows : Console.VisibleRows));
+            e.Handled = true;
+            return;
+        }
+        if (modifiers == ModifierKeys.Shift && e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End)
+        { Console.MoveSelection(e.Key); e.Handled = true; return; }
+        if (modifiers == ModifierKeys.Control && e.Key == Key.C && Console.HasSelection)
+        { e.Handled = true; await Run(Copy); return; }
+        if (modifiers == ModifierKeys.Control && e.Key is >= Key.A and <= Key.Z)
+            data = ((char)(e.Key - Key.A + 1)).ToString();
+        else if (modifiers != ModifierKeys.None) return;
+        else if (e.Key == Key.Enter) data = TerminalInput.Ending(tab.Profile.Newline);
+        else
+        {
+            bool application;
+            lock (tab.Session.Terminal.Sync) application = tab.Session.Terminal.ApplicationCursor;
+            data = TerminalInput.Key(e.Key.ToString(), application);
+        }
+        if (data is not null)
+        { e.Handled = true; if (data.Length != 0) await Run(() => TerminalSend(data)); }
+    }
 
+    private Task Copy()
+    {
+        string text = Console.SelectedText();
+        if (text.Length > 0) Clipboard.SetText(text);
+        return Task.CompletedTask;
+    }
+
+    private async Task Paste()
+    {
+        if (active is not { } tab || !Clipboard.ContainsText()) return;
+        var stamp = tab.Stamp;
+        string text = Clipboard.GetText();
+        if (HasPrompt(tab))
+        {
+            tab.Input.Insert(text);
+            DrawPrompt(tab);
+            return;
+        }
         var profile = tab.Profile;
-        string port = profile.DisplayPort;
-        CloseTab(tab);
-        SetStatus($"正在重新连接 {port}…");
-        _ = StartSessionAsync(profile, CreateTransport(profile));
+        await tab.Session.PasteAsync(text, TerminalInput.Ending(profile.Newline), profile.PasteDelayMs, profile.Echo);
+        tab.Report(stamp, "Paste sent.");
     }
 
-    private void NewSession_Click(object sender, RoutedEventArgs e)
+    private void WindowKey(object sender, KeyEventArgs e)
     {
-        var profile = SessionProfile.CreateDefault("新会话", "我的设备");
-        profile.Serial.PortName = _ports.Count > 0 ? _ports[0].PortName : "COM1";
-        ApplySettingsDefaults(profile);
-        ShowSessionEditor(profile, true);
-    }
-
-    private void Demo_Click(object sender, RoutedEventArgs e) => OpenDemoSession();
-
-    private async Task SendQuickCommandAsync(QuickCommand command)
-    {
-        var tab = _active;
-        if (tab is null || !tab.Session.IsConnected) return;
-        if (tab.Locked)
+        if ((e.Key == Key.Apps || e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift) &&
+            Keyboard.FocusedElement is TabItem focused && Tabs.Items.Contains(focused))
         {
-            SetStatus("会话已锁定，无法发送命令", true);
-            HideOverlay();
+            ShowTabMenu(focused, PlacementMode.Bottom);
+            e.Handled = true;
             return;
         }
-        if (tab.Session.IsTransferActive)
-        {
-            SetStatus("文件传输进行中，无法发送命令", true);
-            HideOverlay();
-            return;
-        }
-
-        if (command.Confirm)
-        {
-            bool ok = await ConfirmAsync("确认发送", $"即将发送命令：\n\n{command.Command}", "发送");
-            if (!ok) return;
-        }
-
-        if (!tab.Session.IsConnected) return;
-        if (_broadcast) BroadcastText(command.Command + "\r");
-        else tab.Session.SendText(command.Command + "\r");
-        HideOverlay();
-        SetStatus(_broadcast ? $"已群发：{command.Name}" : $"已发送：{command.Name}");
+        if (Keyboard.Modifiers != ModifierKeys.Control) return;
+        if (e.Key == Key.F) { OpenFind(); e.Handled = true; }
+        if (e.Key == Key.T) { NewClick(this, e); e.Handled = true; }
+        if (e.Key == Key.W && Tabs.SelectedItem is TabItem item) { _ = CloseTab(item); e.Handled = true; }
+        if (e.Key == Key.Tab && Tabs.Items.Count > 1)
+        { Tabs.SelectedIndex = (Tabs.SelectedIndex + 1) % Tabs.Items.Count; e.Handled = true; }
     }
 
-    private sealed class TabEntry
+    private void OpenFind()
     {
-        public TabEntry(SessionProfile profile, TerminalSession session)
-        {
-            Profile = profile;
-            Session = session;
-        }
+        SearchPanel.Visibility = Visibility.Visible;
+        Query.Focus();
+        Query.SelectAll();
+    }
+    private void FindClick(object sender, RoutedEventArgs e) => OpenFind();
+    private void FindClose(object sender, RoutedEventArgs e) { SearchPanel.Visibility = Visibility.Collapsed; Console.Focus(); }
+    private async void FindNext(object sender, RoutedEventArgs e) => await Run(() => Find(false));
+    private async void FindPrevious(object sender, RoutedEventArgs e) => await Run(() => Find(true));
+    private async void QueryKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape) { FindClose(sender, e); e.Handled = true; }
+        if (e.Key == Key.Enter) { e.Handled = true; await Run(() => Find(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))); }
+    }
 
-        public SessionProfile Profile { get; }
-        public TerminalSession Session { get; }
-        public TerminalView View { get; set; } = null!;
-        public HexView HexView { get; set; } = null!;
-        public bool HexMode { get; set; }
-        public Grid Container { get; set; } = null!;
-        public Border Header { get; set; } = null!;
-        public TextBlock TitleText { get; set; } = null!;
-        public Border Dot { get; set; } = null!;
-        public Button CloseButton { get; set; } = null!;
-        public bool Connecting { get; set; }
-        public bool AutoVendor { get; set; }
-        /// <summary>Vendor detected for this connection; never written back to the stored profile.</summary>
-        public VendorProfile? DetectedVendor { get; set; }
-        public bool Locked { get; set; }
-        public List<string> CommandHistory { get; } = new();
-        public int CommandHistoryIndex = -1;
-        public string CommandDraft = "";
+    private async Task Find(bool reverse)
+    {
+        if (active is not { } tab || Query.Text.Length == 0) return;
+        string query = Query.Text;
+        long start = tab.SearchQuery == query ? tab.SearchRow : Console.Offset;
+        int column = tab.SearchQuery == query ? tab.SearchColumn : reverse ? int.MaxValue : -1;
+        var terminal = tab.Session.Terminal;
+        bool hex = tab.Hex;
+        int hexWidth = Console.HexColumns;
+        var result = await Task.Run<(long Row, int Begin, int End)>(() =>
+        {
+            if (hex)
+            {
+                var (offset, bytes) = tab.Session.RecentBytes();
+                byte[] needle = TerminalInput.ParseHex(query);
+                if (needle.Length == 0) return (Row: -1L, Begin: 0, End: 0);
+                int width = hexWidth;
+                int from = (int)Math.Clamp(start * width - offset + (column == int.MaxValue ? width : Math.Max(0, (column - 10) / 3)), 0, bytes.Length);
+                int position = reverse ? bytes.AsSpan(0, from).LastIndexOf(needle) :
+                    bytes.AsSpan(Math.Min(bytes.Length, from + (column < 0 ? 0 : 1))).IndexOf(needle);
+                if (!reverse && position >= 0) position += Math.Min(bytes.Length, from + (column < 0 ? 0 : 1));
+                if (position < 0) position = reverse ? bytes.AsSpan().LastIndexOf(needle) : bytes.AsSpan().IndexOf(needle);
+                if (position >= 0)
+                {
+                    long absolute = offset + position;
+                    int begin = 10 + (int)(absolute % width) * 3;
+                    return (absolute / width, begin, begin + Math.Min(needle.Length, width - (int)(absolute % width)) * 3 - 1);
+                }
+            }
+            else
+            {
+                var (first, lines) = terminal.Snapshot(0, int.MaxValue);
+                if (lines.Length != 0)
+                {
+                    long end = first + lines.Length;
+                    long row = Math.Clamp(start, first, end - 1);
+                    for (long i = 0; i <= end - first; i++)
+                    {
+                        var cells = lines[(int)(row - first)];
+                        var map = new List<int>();
+                        var buffer = new System.Text.StringBuilder();
+                        for (int c = 0; c < cells.Length; c++)
+                        {
+                            string text = cells[c].Text ?? " ";
+                            buffer.Append(text);
+                            for (int j = 0; j < text.Length; j++) map.Add(c);
+                        }
+                        string line = buffer.ToString().TrimEnd();
+                        int before = i == 0 ? column : reverse ? int.MaxValue : -1;
+                        int at = reverse
+                            ? FindBackward(line, query, map, before)
+                            : FindForward(line, query, map, before);
+                        if (at >= 0) return (row, map[at], map[at + query.Length - 1]);
+                        row += reverse ? -1 : 1;
+                        if (row < first) row = end - 1;
+                        else if (row >= end) row = first;
+                    }
+                }
+            }
+            return (Row: -1L, Begin: 0, End: 0);
+        });
+        if (!ReferenceEquals(active, tab) || Query.Text != query || tab.Hex != hex) return;
+        tab.SearchQuery = query;
+        tab.SearchRow = result.Row;
+        tab.SearchColumn = result.Begin;
+        if (result.Row >= 0) Console.Highlight(result.Row, result.Begin, result.End);
+        tab.Report(tab.Stamp, result.Row >= 0 ? null : "No matching output.");
+    }
+
+    private static int FindForward(string line, string query, List<int> map, int column)
+    {
+        int start = map.FindIndex(x => x > column);
+        return start < 0 || start >= line.Length ? -1 : line.IndexOf(query, start, StringComparison.OrdinalIgnoreCase);
+    }
+    private static int FindBackward(string line, string query, List<int> map, int column)
+    {
+        int next = line.LastIndexOf(query, StringComparison.OrdinalIgnoreCase);
+        while (next >= 0 && map[next] >= column)
+            next = next == 0 ? -1 : line[..(next + query.Length - 1)].LastIndexOf(query, StringComparison.OrdinalIgnoreCase);
+        return next;
+    }
+
+    private ContextMenu Menu(params (string Label, Func<Task> Action)[] choices)
+    {
+        var menu = new ContextMenu { Style = (Style)FindResource("SessionMenu") };
+        foreach (var (label, action) in choices)
+        {
+            if (label == "-")
+            {
+                menu.Items.Add(new Separator { Style = (Style)FindResource("SessionMenuSeparator") });
+                continue;
+            }
+            var item = new MenuItem { Header = label, Style = (Style)FindResource("SessionMenuItem") };
+            item.Click += async (_, _) => await Run(action);
+            menu.Items.Add(item);
+        }
+        return menu;
+    }
+
+    private static void OpenMenu(FrameworkElement button, ContextMenu menu, PlacementMode placement = PlacementMode.Bottom)
+    {
+        menu.PlacementTarget = button;
+        menu.Placement = placement;
+        menu.IsOpen = true;
+    }
+
+    private async void CloseWindow(object? sender, CancelEventArgs e)
+    {
+        if (canClose) return;
+        e.Cancel = true;
+        if (closing) return;
+        closing = true;
+        await Dispatcher.Yield(DispatcherPriority.Normal);
+        render.Stop();
+        deviceUpdate.Stop();
+        notifications?.Dispose();
+        var tabs = Tabs.Items.OfType<TabItem>().Select(item => (Workspace)item.Tag).ToArray();
+        foreach (var tab in tabs) { tab.Transfer?.Cancel(); tab.Script?.Cancel(); tab.Input.Reset(); }
+        try
+        {
+            await Task.WhenAll(tabs.Select(tab => tab.Session.StopAsync()));
+            try { await Task.WhenAll(pendingUiWork.ToArray()); }
+            catch (Exception) { /* The originating UI handlers report these failures. */ }
+        }
+        finally { canClose = true; Close(); }
     }
 }

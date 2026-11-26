@@ -1,24 +1,4 @@
-# Build output
-src/**/bin/
-src/**/obj/
-tests/**/bin/
-tests/**/obj/
-dist/
+**/bin/
+**/obj/
+artifacts/
 .vs/
-*.user
-*.suo
-
-# Local runtime data (portable mode writes these next to the exe)
-/data/
-/logs/
-*.log
-
-# Archives produced by build.ps1; a *pattern* would also hide test fixtures
-/dist/*.zip
-
-# Editors
-.idea/
-.vscode/
-
-# Review working documents: kept locally, deliberately not shipped with the repo
-docs/review/

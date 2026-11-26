@@ -1,42 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <!-- Win32SerialPort writes a pinned span directly to WriteFile. -->
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <AssemblyName>Lumen</AssemblyName>
-    <RootNamespace>Lumen</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <!-- Keep normal builds framework-dependent; build.ps1 publishes with an
-         explicit RID and self-contained flags for the release package. -->
-    <PublishSingleFile>false</PublishSingleFile>
-    <Version>1.5.0</Version>
-    <Company>Lumen</Company>
-    <Product>Lumen Terminal</Product>
-    <Description>为网络运维打造的 Windows 串口控制台</Description>
-    <AssemblyTitle>Lumen Terminal</AssemblyTitle>
-    <ApplicationIcon>Assets\lumen.ico</ApplicationIcon>
-    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
-    <InvariantGlobalization>false</InvariantGlobalization>
-    <AnalysisMode>Recommended</AnalysisMode>
-    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <PublishTrimmed>false</PublishTrimmed>
+    <Product>Lumen Serial Terminal</Product>
   </PropertyGroup>
-
-  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-    <!-- The review gate: a release build is only accepted warning-free. -->
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-  </PropertyGroup>
-
   <ItemGroup>
-    <Resource Include="Assets\lumen.ico" />
+    <ProjectReference Include="../Lumen.Core/Lumen.Core.csproj" />
+    <ProjectReference Include="../Lumen.Serial/Lumen.Serial.csproj" />
+    <ProjectReference Include="../Lumen.Ssh/Lumen.Ssh.csproj" />
   </ItemGroup>
-
-  <ItemGroup>
-    <InternalsVisibleTo Include="Lumen.Tests" />
-  </ItemGroup>
-
 </Project>

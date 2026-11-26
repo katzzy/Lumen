@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Lumen.Core/Lumen.Core.csproj" />
+    <Project Path="src/Lumen.Serial/Lumen.Serial.csproj" />
+    <Project Path="src/Lumen.Ssh/Lumen.Ssh.csproj" />
+    <Project Path="src/Lumen/Lumen.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Lumen.Tests/Lumen.Tests.csproj" />
+    <Project Path="tests/Lumen.Bench/Lumen.Bench.csproj" />
+  </Folder>
+</Solution>

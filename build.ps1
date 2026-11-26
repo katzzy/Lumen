@@ -1,88 +1,111 @@
-﻿param(
-    [switch]$NoZip,
-    [switch]$SkipTests
-)
+#requires -Version 7.2
+[CmdletBinding()]
+param([switch]$SkipTests, [switch]$ReadyToRun, [switch]$Offline)
 
-$ErrorActionPreference = "Stop"
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$project = Join-Path $root "src\Lumen\Lumen.csproj"
-$tests = Join-Path $root "tests\Lumen.Tests\Lumen.Tests.csproj"
-$out = Join-Path $root "dist\Lumen"
-$staging = Join-Path $root "dist\.staging"
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+$dist = Join-Path $root 'artifacts'
+$variant = if ($ReadyToRun) { 'r2r' } else { 'release' }
+$release = Join-Path $dist $variant
+$staging = Join-Path $dist ('stage-' + [guid]::NewGuid().ToString('N'))
+$version = ([xml](Get-Content (Join-Path $root 'Directory.Build.props') -Raw)).Project.PropertyGroup.Version
 
-# Select-Xml keeps working when more PropertyGroups are added to the project.
-$versionNode = Select-Xml -Path $project -XPath "//Version" | Select-Object -First 1
-$version = if ($versionNode) { $versionNode.Node.InnerText.Trim() } else { "" }
-if ([string]::IsNullOrWhiteSpace($version)) {
-    throw "无法从 Lumen.csproj 读取版本号"
+function Invoke-Dotnet {
+    $restoreOptions = @()
+    if ($Offline) { $restoreOptions += '-p:NuGetAudit=false' }
+    & dotnet @args @restoreOptions
+    if ($LASTEXITCODE -ne 0) { throw "dotnet $($args[0]) failed ($LASTEXITCODE)" }
 }
 
-$dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
-if (-not $dotnet) {
-    $candidate = Join-Path $env:LOCALAPPDATA "Microsoft\dotnet\dotnet.exe"
-    if (Test-Path $candidate) { $dotnet = $candidate }
-}
-if (-not $dotnet) {
-    throw "未找到 dotnet，请先安装 .NET 10 SDK"
-}
-
-if (-not $SkipTests) {
-    Write-Host "Running tests..."
-    & $dotnet test $tests -c Release
-    if ($LASTEXITCODE -ne 0) { throw "测试未通过，已停止发布" }
-}
-
-# Publish into a staging directory first: a failed publish must not destroy the
-# previously built package.
-if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
-New-Item -ItemType Directory -Path $staging -Force | Out-Null
-
-& $dotnet publish $project -c Release -r win-x64 --self-contained true -o $staging
-if ($LASTEXITCODE -ne 0) {
-    Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue
-    throw "publish 失败，已保留旧的 dist\Lumen"
-}
-
-Remove-Item (Join-Path $staging "Lumen.pdb") -Force -ErrorAction SilentlyContinue
-New-Item -ItemType File -Path (Join-Path $staging "portable.flag") -Force | Out-Null
-Copy-Item (Join-Path $root "README.md") (Join-Path $staging "README.md") -Force
-if (Test-Path (Join-Path $root "LICENSE")) {
-    Copy-Item (Join-Path $root "LICENSE") (Join-Path $staging "LICENSE") -Force
-}
-if (Test-Path (Join-Path $root "screenshot.png")) {
-    Copy-Item (Join-Path $root "screenshot.png") (Join-Path $staging "screenshot.png") -Force
-}
-
-if (Test-Path $out) { Remove-Item $out -Recurse -Force }
-Move-Item $staging $out
-
-if (-not $NoZip) {
-    $zip = Join-Path $root "dist\Lumen-$version-win-x64.zip"
-    if (Test-Path $zip) { Remove-Item $zip -Force }
-    Compress-Archive -Path (Join-Path $out "*") -DestinationPath $zip -CompressionLevel Optimal
-
-    $zipName = Split-Path -Leaf $zip
-    $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-    $nl = "`r`n"
-    [System.IO.File]::WriteAllText(
-        "$zip.sha256",
-        ("{0}  {1}{2}" -f $zipHash, $zipName, $nl),
-        [System.Text.Encoding]::ASCII)
-
-    $sums = @()
-    $shot = Join-Path $root "screenshot.png"
-    if (Test-Path $shot) {
-        $shotHash = (Get-FileHash $shot -Algorithm SHA256).Hash.ToLowerInvariant()
-        $sums += "{0}  screenshot.png" -f $shotHash
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+New-Item -Type Directory -Path $release,$staging -Force | Out-Null
+function Copy-RuntimeNotices([string]$publish, [string]$project) {
+    $assetsFile = Join-Path (Split-Path -Parent $project) 'obj/project.assets.json'
+    $folders = (Get-Content -LiteralPath $assetsFile -Raw | ConvertFrom-Json).packageFolders.PSObject.Properties.Name
+    $frameworks = (Get-Content -LiteralPath (Join-Path $publish 'Lumen.runtimeconfig.json') -Raw | ConvertFrom-Json).runtimeOptions.includedFrameworks
+    $files = @{
+        'Microsoft.NETCore.App' = @('LICENSE.TXT','THIRD-PARTY-NOTICES.TXT')
+        'Microsoft.WindowsDesktop.App' = @('LICENSE')
     }
-    $sums += "{0}  {1}" -f $zipHash, $zipName
-    [System.IO.File]::WriteAllText(
-        (Join-Path $root "dist\SHA256SUMS.txt"),
-        (($sums -join $nl) + $nl),
-        [System.Text.Encoding]::ASCII)
-
-    Write-Host "Package: $zip"
-    Write-Host "SHA256:  $zipHash"
+    $destination = Join-Path $publish 'notices'
+    New-Item -Type Directory -Path $destination | Out-Null
+    foreach ($framework in $frameworks) {
+        $filesToCopy = $files[$framework.name]
+        if (!$filesToCopy) { continue }
+        $pack = $framework.name.ToLowerInvariant() + '.runtime.win-x64'
+        foreach ($file in $filesToCopy) {
+            $source = $folders | ForEach-Object { Join-Path $_ $pack $framework.version $file } |
+                Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (!$source) { throw "The runtime notice $pack/$($framework.version)/$file is missing." }
+            Copy-Item -LiteralPath $source -Destination (Join-Path $destination "$($framework.name)-$file")
+        }
+    }
 }
-
-Write-Host "Built: $out"
+function Copy-SshNotices([string]$publish, [string]$project) {
+    $assetsFile = Join-Path (Split-Path -Parent $project) 'obj/project.assets.json'
+    $assets = Get-Content -LiteralPath $assetsFile -Raw | ConvertFrom-Json
+    $destination = Join-Path $publish 'notices'
+    New-Item -Type Directory -Force -Path $destination | Out-Null
+    Copy-Item -LiteralPath (Join-Path $root 'third-party/SSH.NET-LICENSE') -Destination $destination
+    $packageIds = @('bouncycastle.cryptography','microsoft.extensions.logging.abstractions','microsoft.extensions.dependencyinjection.abstractions')
+    foreach ($id in $packageIds) {
+        $entry = $assets.libraries.PSObject.Properties | Where-Object Name -like "$id/*" | Select-Object -First 1
+        if (!$entry) { throw "Notice sources for $id are missing." }
+        $pack = $assets.packageFolders.PSObject.Properties.Name | ForEach-Object { Join-Path $_ $entry.Value.path } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
+        if (!$pack) { throw "Package contents for $id are missing." }
+        $licenses = Get-ChildItem -LiteralPath $pack -File | Where-Object Name -match '^(LICENSE|THIRD-PARTY-NOTICES)'
+        if (!$licenses) { throw "Package notices for $id are missing." }
+        foreach ($license in $licenses) {
+            Copy-Item -LiteralPath $license.FullName -Destination (Join-Path $destination "$id-$($license.Name)")
+        }
+    }
+}
+try {
+    Invoke-Dotnet build (Join-Path $root 'Lumen.slnx') --configuration Release
+    if (!$SkipTests) {
+        $test = Join-Path $root 'tests/Lumen.Tests/bin/Release/net10.0-windows/Lumen.Tests.exe'
+        & $test | Tee-Object -FilePath (Join-Path $release 'tests.log') | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Automated checks failed ($LASTEXITCODE)" }
+    }
+    $project = Join-Path $root 'src/Lumen/Lumen.csproj'
+    $r2r = $ReadyToRun.ToString().ToLowerInvariant()
+    $manifest = foreach ($kind in @('light','portable')) {
+        $selfContained = ($kind -eq 'portable').ToString().ToLowerInvariant()
+        $publish = Join-Path $staging $kind
+        $archiveName = "Lumen-$version-win-x64-$kind.zip"
+        $archive = Join-Path $staging $archiveName
+        $options = @('--configuration','Release','--runtime','win-x64','--self-contained',$selfContained,
+            '--output',$publish,'-p:PublishTrimmed=false',"-p:PublishReadyToRun=$r2r",'-p:DebugType=None','-p:DebugSymbols=false','-p:SatelliteResourceLanguages=zh-Hans')
+        Invoke-Dotnet publish $project @options | Out-Host
+        if ($kind -eq 'portable') {
+            New-Item -Type File -Path (Join-Path $publish 'portable.flag') | Out-Null
+            Copy-RuntimeNotices $publish $project
+        }
+        Copy-SshNotices $publish $project
+        Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $publish
+        [IO.Compression.ZipFile]::CreateFromDirectory($publish,$archive,[IO.Compression.CompressionLevel]::SmallestSize,$false)
+        $bytes = (Get-ChildItem -LiteralPath $publish -File -Recurse | Measure-Object Length -Sum).Sum
+        [PSCustomObject]@{
+            Archive = $archiveName
+            ZipBytes = (Get-Item -LiteralPath $archive).Length
+            InstalledBytes = $bytes
+            SHA256 = (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
+            ReadyToRun = $ReadyToRun.IsPresent
+        }
+    }
+    foreach ($entry in $manifest) {
+        Move-Item -LiteralPath (Join-Path $staging $entry.Archive) -Destination (Join-Path $release $entry.Archive) -Force
+    }
+    $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $release 'packages.json') -Encoding utf8
+    $manifest | ForEach-Object { "$($_.SHA256)  $($_.Archive)" } |
+        Set-Content -LiteralPath (Join-Path $release 'SHA256SUMS.txt') -Encoding ascii
+    $manifest | Format-Table -AutoSize
+}
+finally {
+    $resolved = (Resolve-Path -LiteralPath $staging).ProviderPath
+    $expectedParent = (Resolve-Path -LiteralPath $dist).ProviderPath
+    if ((Split-Path -Parent $resolved) -eq $expectedParent -and (Split-Path -Leaf $resolved) -like 'stage-*') {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}
