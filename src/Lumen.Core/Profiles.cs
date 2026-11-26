@@ -83,18 +83,7 @@ public static class ProfileStore
                 8192, FileOptions.Asynchronous);
             var profiles = await JsonSerializer.DeserializeAsync<SessionProfile[]>(input, Json).ConfigureAwait(false)
                 ?? throw new InvalidDataException("The profile file is empty.");
-            var ids = new HashSet<Guid>();
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < profiles.Length; i++)
-            {
-                var item = profiles[i] ?? throw new InvalidDataException("Null profile.");
-                item.Validate();
-                if (item.Id == Guid.Empty) item = item with { Id = LegacyId(item.Name) };
-                if (!ids.Add(item.Id) || !names.Add(item.Name))
-                    throw new InvalidDataException("Duplicate saved profile identity or name.");
-                profiles[i] = item;
-            }
-            return profiles;
+            return ValidateProfiles(profiles);
         }
         catch (FileNotFoundException) { throw; }
         catch (DirectoryNotFoundException) { throw; }
@@ -105,6 +94,24 @@ public static class ProfileStore
 
     private static Guid LegacyId(string name) =>
         new(SHA256.HashData(Encoding.UTF8.GetBytes(name.ToUpperInvariant())).AsSpan(0, 16));
+
+    private static SessionProfile[] ValidateProfiles(SessionProfile[] profiles)
+    {
+        ArgumentNullException.ThrowIfNull(profiles);
+        var validated = new SessionProfile[profiles.Length];
+        var ids = new HashSet<Guid>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < profiles.Length; i++)
+        {
+            var item = profiles[i] ?? throw new InvalidDataException("Null profile.");
+            item.Validate();
+            if (item.Id == Guid.Empty) item = item with { Id = LegacyId(item.Name) };
+            if (!ids.Add(item.Id) || !names.Add(item.Name))
+                throw new InvalidDataException("Duplicate saved profile identity or name.");
+            validated[i] = item;
+        }
+        return validated;
+    }
 
     public static async Task<SessionProfile[]> LoadSavedAsync(string path)
     {
@@ -117,31 +124,18 @@ public static class ProfileStore
     {
         path = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await using var lease = await AcquireAsync(path + ".lock").ConfigureAwait(false);
+        await using var lease = await FileLease.AcquireAsync(path, "The saved profiles are busy. Try again.").ConfigureAwait(false);
         var current = await LoadSavedAsync(path).ConfigureAwait(false);
-        var next = edit(current);
-        await SaveAsync(path, next).ConfigureAwait(false);
+        var next = ValidateProfiles(edit(current));
+        await WriteAsync(path, next).ConfigureAwait(false);
         return next;
     }
 
-    private static async Task<FileStream> AcquireAsync(string path)
-    {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-        while (true)
-        {
-            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 or 11)
-            {
-                try { await Task.Delay(50, deadline.Token).ConfigureAwait(false); }
-                catch (OperationCanceledException) { throw new IOException("The saved profiles are busy. Try again.", ex); }
-            }
-        }
-    }
+    public static async Task SaveAsync(string path, SessionProfile[] profiles) =>
+        await WriteAsync(path, ValidateProfiles(profiles)).ConfigureAwait(false);
 
-    public static async Task SaveAsync(string path, SessionProfile[] profiles)
+    private static async Task WriteAsync(string path, SessionProfile[] profiles)
     {
-        foreach (var profile in profiles)
-            profile.Validate();
         path = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -149,7 +143,7 @@ public static class ProfileStore
         {
             await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 8192, FileOptions.Asynchronous))
-                await JsonSerializer.SerializeAsync(output, profiles, Json);
+                await JsonSerializer.SerializeAsync(output, profiles, Json).ConfigureAwait(false);
             File.Move(temporary, path, overwrite: true);
         }
         finally

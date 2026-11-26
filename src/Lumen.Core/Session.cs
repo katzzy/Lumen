@@ -29,7 +29,6 @@ public sealed class Session : IAsyncDisposable
     public long ConnectionGeneration => Interlocked.Read(ref connectionGeneration);
     public long Received => Interlocked.Read(ref received);
     public bool Locked { get => Volatile.Read(ref locked) != 0; set => Volatile.Write(ref locked, value ? 1 : 0); }
-    public bool Transferring => Volatile.Read(ref active)?.Transfer is not null;
     public string? LogError => Volatile.Read(ref active)?.LogError;
 
     public Session(string encoding, int history, TimeSpan[]? delays = null)
@@ -223,14 +222,16 @@ public sealed class Session : IAsyncDisposable
                     if (!Locked && link.Transfer is null)
                         await link.Connection.WriteAsync(Encoding.GetBytes(reply), link.Token).ConfigureAwait(false);
                 }
+                catch (Exception ex)
+                {
+                    link.Token.ThrowIfCancellationRequested();
+                    link.LogError = "Terminal reply: " + ex.Message;
+                    Interlocked.Increment(ref revision);
+                }
                 finally { link.WireWriter.Release(); }
             }
         }
-        catch (Exception ex) when (!link.Token.IsCancellationRequested)
-        {
-            link.LogError = "Terminal reply: " + ex.Message;
-        }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (link.Token.IsCancellationRequested) { }
     }
 
     public (long Offset, byte[] Bytes) RecentBytes()

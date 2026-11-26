@@ -534,7 +534,6 @@ public partial class MainWindow : Window
         Query.Focus();
         Query.SelectAll();
     }
-    private void FindClick(object sender, RoutedEventArgs e) => OpenFind();
     private void FindClose(object sender, RoutedEventArgs e) { SearchPanel.Visibility = Visibility.Collapsed; Console.Focus(); }
     private async void FindNext(object sender, RoutedEventArgs e) => await Run(() => Find(false));
     private async void FindPrevious(object sender, RoutedEventArgs e) => await Run(() => Find(true));

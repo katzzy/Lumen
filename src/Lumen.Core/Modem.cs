@@ -11,6 +11,7 @@ public sealed class TransferWire(ChannelReader<byte[]> input,
     Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> write)
 {
     private ReadOnlyMemory<byte> pending;
+    private readonly Queue<ReadOnlyMemory<byte>> lookahead = new();
     public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token) => write(bytes, token);
 
     internal IEnumerable<ReadOnlyMemory<byte>> DrainBuffered()
@@ -18,6 +19,7 @@ public sealed class TransferWire(ChannelReader<byte[]> input,
         var remainder = pending;
         pending = default;
         if (!remainder.IsEmpty) yield return remainder;
+        while (lookahead.TryDequeue(out var chunk)) yield return chunk;
         while (input.TryRead(out var bytes)) yield return bytes;
     }
 
@@ -26,7 +28,8 @@ public sealed class TransferWire(ChannelReader<byte[]> input,
         while (!buffer.IsEmpty)
         {
             token.ThrowIfCancellationRequested();
-            if (pending.IsEmpty) pending = await input.ReadAsync(token).ConfigureAwait(false);
+            if (pending.IsEmpty && !lookahead.TryDequeue(out pending))
+                pending = await input.ReadAsync(token).ConfigureAwait(false);
             int length = Math.Min(buffer.Length, pending.Length);
             pending[..length].CopyTo(buffer);
             pending = pending[length..];
@@ -34,11 +37,41 @@ public sealed class TransferWire(ChannelReader<byte[]> input,
         }
     }
 
-    internal async ValueTask<byte> PeekByteAsync(CancellationToken token)
+    internal async ValueTask<bool> TryConsumeAsync(ReadOnlyMemory<byte> expected, TimeSpan idle, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        while (pending.IsEmpty) pending = await input.ReadAsync(token).ConfigureAwait(false);
-        return pending.Span[0];
+        int matched = 0;
+        if (!Matches(pending)) return false;
+        foreach (var chunk in lookahead)
+        {
+            if (matched == expected.Length) break;
+            if (!Matches(chunk)) return false;
+        }
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        while (matched < expected.Length)
+        {
+            deadline.CancelAfter(idle);
+            var chunk = await input.ReadAsync(deadline.Token).ConfigureAwait(false);
+            lookahead.Enqueue(chunk);
+            if (!Matches(chunk)) return false;
+        }
+
+        // Only consume a complete match. A partial or mismatched frame belongs to the terminal.
+        while (matched > pending.Length)
+        {
+            matched -= pending.Length;
+            pending = lookahead.Dequeue();
+        }
+        pending = pending[matched..];
+        return true;
+
+        bool Matches(ReadOnlyMemory<byte> chunk)
+        {
+            int count = Math.Min(chunk.Length, expected.Length - matched);
+            if (!chunk.Span[..count].SequenceEqual(expected.Span.Slice(matched, count))) return false;
+            matched += count;
+            return true;
+        }
     }
 }
 
@@ -163,6 +196,7 @@ public sealed class Modem(TransferWire wire, ModemProtocol protocol,
                     written += count;
                 }
                 await output.FlushAsync(token).ConfigureAwait(false);
+                byte[] ending = [Eot];
                 if (Batch)
                 {
                     for (int eotAttempt = 0; ; eotAttempt++)
@@ -174,10 +208,11 @@ public sealed class Modem(TransferWire wire, ModemProtocol protocol,
                     await SendByteAsync(Ack, token).ConfigureAwait(false);
                     var final = await ReceiveHeaderAsync(token, allowEot: true).ConfigureAwait(false);
                     if (final[0] != 0) throw new InvalidDataException("Only one YMODEM file is supported.");
+                    ending = Packet(0, final);
                 }
                 await SendByteAsync(Ack, token).ConfigureAwait(false);
                 Report(written, announced);
-                if (!Batch) await AcknowledgeRepeatedEotAsync(token).ConfigureAwait(false);
+                await AcknowledgeEndingAsync(ending, token).ConfigureAwait(false);
                 return;
             }
             if (packet.Data is { } data)
@@ -224,17 +259,17 @@ public sealed class Modem(TransferWire wire, ModemProtocol protocol,
         throw new IOException("Transfer retries exhausted.");
     }
 
-    private async Task AcknowledgeRepeatedEotAsync(CancellationToken token)
+    private async Task AcknowledgeEndingAsync(byte[] ending, CancellationToken token)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(packetTimeout + TimeSpan.FromMilliseconds(Math.Max(50, packetTimeout.TotalMilliseconds / 4)));
+        var idle = packetTimeout + TimeSpan.FromMilliseconds(Math.Max(50, packetTimeout.TotalMilliseconds / 4));
         try
         {
-            // Leave the first post-transfer byte in the wire for the terminal.
-            while (await wire.PeekByteAsync(deadline.Token).ConfigureAwait(false) == Eot)
+            for (int repeat = 0; repeat < Attempts - 1; repeat++)
             {
-                await wire.ReadAsync(single, deadline.Token).ConfigureAwait(false);
-                await SendByteAsync(Ack, deadline.Token).ConfigureAwait(false);
+                if (!await wire.TryConsumeAsync(ending, idle, token).ConfigureAwait(false)) break;
+                retries++;
+                Report(progressBytes, progressTotal);
+                await SendByteAsync(Ack, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { }

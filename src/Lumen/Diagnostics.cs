@@ -117,7 +117,7 @@ public partial class MainWindow
                 await Until(() => tab.Session.State == SessionState.Offline);
                 if (tab.Session.State != SessionState.Offline || tabs != 2) throw new InvalidOperationException("Tab lifecycle failed.");
                 File.WriteAllText(Path.Combine(output, "smoke.json"), JsonSerializer.Serialize(new
-                { Passed = true, ActualDpi = dpi.PixelsPerInchX, Checks = "window and chrome, title bar alignment in wide and narrow windows, serial and SSH new-session dialogs, save/reload/open and reuse, cards, direct terminal input, ANSI, CJK, Hex, floating search keeps viewport height, lock, tab menu disconnect, inline SSH and host key rejection" }));
+                { Passed = true, ActualDpi = dpi.PixelsPerInchX, Checks = "window and chrome, title bar alignment in wide and narrow windows, serial and SSH new-session dialogs, save/reload/open, reuse and replacement of an open saved session, cards, direct terminal input, ANSI, CJK, Hex, floating search keeps viewport height, lock, tab menu disconnect, inline SSH and host key rejection" }));
             }
             else
             {
@@ -269,7 +269,25 @@ public partial class MainWindow
             await SaveProfile(workspace);
             if (saved.Single(profile => profile.Ssh is null).Settings.Baud != 19200)
                 throw new InvalidOperationException("Saving did not recover after reloading the repaired file.");
-            await CloseTab((System.Windows.Controls.TabItem)Tabs.SelectedItem);
+
+            var originalTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
+            Guid originalId = workspace.SavedProfileId;
+            await OpenProfile(serial with { Serial = serial.Settings with { Baud = 38400 } },
+                save: true, replaceNamed: true);
+            var replacementTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
+            var replacement = active!;
+            if (replacement == workspace || replacement.SavedProfileId != originalId ||
+                workspace.SavedProfileId != Guid.Empty || workspace.Session.State != SessionState.Online)
+                throw new InvalidOperationException("Replacing a saved profile did not transfer its tab association.");
+            Tabs.SelectedItem = originalTab;
+            var replacementEntry = SavedSessionsMenu(workspace).Items.OfType<System.Windows.Controls.MenuItem>()
+                .Single(item => item.Header is string label && label.StartsWith("COM", StringComparison.Ordinal));
+            replacementEntry.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+            await Until(() => ReferenceEquals(Tabs.SelectedItem, replacementTab));
+            if (active?.Profile.Settings.Baud != 38400 || Tabs.Items.Count != openTabs + 1)
+                throw new InvalidOperationException("Opening the replacement from Saved selected the wrong tab.");
+            await CloseTab(originalTab);
+            await CloseTab(replacementTab);
 
             async Task CheckBlockedSave()
             {

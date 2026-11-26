@@ -41,7 +41,6 @@ public sealed class TerminalView : FrameworkElement
     private (string Label, string Input, int Cursor, bool Bottom)? prompt;
     public bool Following { get; private set; } = true;
     public bool HasSelection => anchor.HasValue && caret.HasValue;
-    public bool IsHex => hex;
     public long Offset => offset;
     public int VisibleRows => rows;
     public long DrawnRevision { get; private set; } = -1;

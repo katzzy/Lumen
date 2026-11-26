@@ -371,7 +371,11 @@ public partial class MainWindow
             var updated = profile with { Id = replaced?.Id ?? Guid.NewGuid() };
             return items.Where(item => item.Id != updated.Id).Append(updated).ToArray();
         }, "Session saved.");
-        tab.SavedProfileId = next.Single(item => SameName(item.Name, profile.Name)).Id;
+        Guid savedId = next.Single(item => SameName(item.Name, profile.Name)).Id;
+        foreach (var item in Tabs.Items.OfType<TabItem>())
+            if (item.Tag is Workspace other && other != tab && other.SavedProfileId == savedId)
+                other.SavedProfileId = Guid.Empty;
+        tab.SavedProfileId = savedId;
     }
 
     private async Task ImportProfiles(Workspace tab)

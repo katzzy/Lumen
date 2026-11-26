@@ -18,6 +18,26 @@ if (args is ["--profile-add", var destinationPath, var profileName])
     return 0;
 }
 
+if (args is ["--host-key-edit", var keyPath, var host, var operation, var ready])
+{
+    var keys = new HostKeys(keyPath);
+    var endpoint = new SshEndpoint(host, 22, "tester");
+    if (operation == "forget")
+    {
+        System.IO.File.WriteAllText(ready, "");
+        await keys.ForgetAsync(endpoint);
+    }
+    else
+    {
+        await keys.VerifyAsync(endpoint, TestHostKey(host), (_, _) =>
+        {
+            System.IO.File.WriteAllText(ready, "");
+            return Task.FromResult(true);
+        }, default);
+    }
+    return 0;
+}
+
 if (args.Length >= 3 && args[0] == "--ssh-check")
 {
     try
@@ -74,17 +94,20 @@ var checks = new List<(string Name, Func<Task> Body)>
     ("Backoff timing, reconnection and manual stop", Reconnect),
     ("Paste echo and script Expect", Automation),
     ("Device status replies unblock script and paste while preserving lock and transfer ownership", AutomationReplies),
+    ("A transient reply write failure does not stop terminal replies", ReplyWriteFailure),
     ("Raw/text log and disconnect flush", Logging),
     ("Profile round trip and failed atomic write", Profiles),
     ("Invalid entry blocks updates to the entire saved file", InvalidSavedProfiles),
+    ("Duplicate profile identities and names cannot replace saved bytes", DuplicateProfiles),
     ("Concurrent profile writers in separate processes preserve both changes", ConcurrentProfiles),
     ("SSH endpoint parser, profiles and host key pinning", SshSettings),
+    ("Concurrent SSH host key changes in separate processes preserve all edits", ConcurrentHostKeys),
     ("PTY viewport follows active link and reconnect", Pty),
     ("Exclusive protocol writer", Exclusive),
     ("CRC reference vector", () => { Expect(Modem.Check("123456789"u8, true) == 0x31c3); return Task.CompletedTask; }),
     ("XMODEM CRC default padding and checksum option", Xmodem),
     ("XMODEM-1K retransmission and explicit padding removal", Xmodem1K),
-    ("XMODEM final ACK loss and trailing terminal data", FinalAck),
+    ("XMODEM and YMODEM final ACK retries preserve trailing terminal data", FinalAck),
     ("YMODEM exact length, block-zero handshake and empty file", Ymodem),
     ("YMODEM rejects bad length and preserves destination", BadLength),
     ("Receive overwrite refusal and approval", Overwrite),
@@ -304,19 +327,54 @@ async Task FinalAck()
     var trailing = new byte[2];
     await wire.ReadAsync(trailing, default);
     Expect(trailing.AsSpan().SequenceEqual("AB"u8));
-    Expect((await RoundTrip(ModemProtocol.Xmodem, [42], strip: true, dropFinalAck: true)).SequenceEqual(new byte[] { 42 }));
+    foreach (var mode in new[] { ModemProtocol.Xmodem, ModemProtocol.Ymodem })
+    {
+        byte[] original = [42];
+        // YMODEM's trailing bytes initially resemble the final block, even though they are terminal data.
+        byte[] postTransfer = mode == ModemProtocol.Ymodem ? [1, 0, 255, 0, 65, 66] : [65, 66];
+        Expect((await RoundTrip(mode, original, strip: true, lostFinalAcks: 2, trailing: postTransfer))
+            .SequenceEqual(original));
+    }
+
+    var incomplete = Channel.CreateUnbounded<byte[]>();
+    byte[] header = new byte[128];
+    "empty.bin\0"u8.CopyTo(header);
+    "0\0"u8.CopyTo(header.AsSpan(10));
+    incomplete.Writer.TryWrite(Frame(header, 0));
+    incomplete.Writer.TryWrite([4, 4]);
+    incomplete.Writer.TryWrite(Frame(new byte[128], 0));
+    incomplete.Writer.TryWrite([1, 0, 255, 0]);
+    var partialWire = new TransferWire(incomplete.Reader, (_, _) => ValueTask.CompletedTask);
+    await new Modem(partialWire, ModemProtocol.Ymodem, timeout: TimeSpan.FromMilliseconds(40))
+        .ReceiveAsync(File("partial-final"), false, (_, _) => Task.FromResult(false), default);
+    var preserved = new byte[4];
+    using var deadline = new CancellationTokenSource(500);
+    await partialWire.ReadAsync(preserved, deadline.Token);
+    Expect(preserved.SequenceEqual(new byte[] { 1, 0, 255, 0 }));
 }
 
-async Task<byte[]> RoundTrip(ModemProtocol mode, byte[] data, bool strip, bool corrupt = false, bool dropFinalAck = false)
+async Task<byte[]> RoundTrip(ModemProtocol mode, byte[] data, bool strip, bool corrupt = false,
+    int lostFinalAcks = 0, byte[]? trailing = null)
 {
     var dirs = (File("send"), File("receive"));
     await System.IO.File.WriteAllBytesAsync(dirs.Item1, data);
-    var (sender, receiver) = Pair(corrupt, dropFinalAck);
+    var (sender, receiver) = Pair(mode, corrupt, lostFinalAcks);
     using var token = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-    await Task.WhenAll(
-        new Modem(sender, mode, timeout: TimeSpan.FromMilliseconds(150)).SendAsync(dirs.Item1, token.Token),
+    await Task.WhenAll(Send(),
         new Modem(receiver, mode, timeout: TimeSpan.FromMilliseconds(150)).ReceiveAsync(dirs.Item2, strip, (_, _) => Task.FromResult(false), token.Token));
+    if (trailing is not null)
+    {
+        var restored = new byte[trailing.Length];
+        await receiver.ReadAsync(restored, token.Token);
+        Expect(restored.SequenceEqual(trailing));
+    }
     return await System.IO.File.ReadAllBytesAsync(dirs.Item2);
+
+    async Task Send()
+    {
+        await new Modem(sender, mode, timeout: TimeSpan.FromMilliseconds(150)).SendAsync(dirs.Item1, token.Token);
+        if (trailing is not null) await sender.WriteAsync(trailing, token.Token);
+    }
 }
 
 async Task BadLength()
@@ -387,21 +445,23 @@ async Task FailedReceive()
     System.IO.File.Delete(another);
 }
 
-static (TransferWire First, TransferWire Second) Pair(bool corrupt, bool dropFinalAck)
+static (TransferWire First, TransferWire Second) Pair(ModemProtocol mode, bool corrupt, int lostFinalAcks)
 {
     var a = Channel.CreateUnbounded<byte[]>();
     var b = Channel.CreateUnbounded<byte[]>();
     bool flipped = false;
-    int endSent = 0;
-    bool dropped = false;
+    int ending = 0;
     ValueTask Write(Channel<byte[]> to, ReadOnlyMemory<byte> bytes, CancellationToken token, bool sender)
     {
         token.ThrowIfCancellationRequested();
         var copy = bytes.ToArray();
-        if (sender && copy is [4]) Interlocked.Exchange(ref endSent, 1);
-        if (!sender && dropFinalAck && !dropped && Volatile.Read(ref endSent) != 0 && copy is [6])
+        if (sender && (mode == ModemProtocol.Ymodem
+            ? copy.Length == 133 && copy[0] == 1 && copy[1] == 0 && copy.AsSpan(3).IndexOfAnyExcept((byte)0) < 0
+            : copy is [4]))
+            Volatile.Write(ref ending, 1);
+        if (!sender && lostFinalAcks > 0 && Volatile.Read(ref ending) != 0 && copy is [6])
         {
-            dropped = true;
+            lostFinalAcks--;
             return ValueTask.CompletedTask;
         }
         if (corrupt && sender && !flipped && copy.Length > 100)
@@ -471,6 +531,20 @@ async Task AutomationReplies()
     Expect(peer.Replies == 4);
 }
 
+async Task ReplyWriteFailure()
+{
+    await using var session = new Session("UTF-8", 10);
+    var peer = new DeviceStatusPeer(failFirstReply: true);
+    await session.StartAsync(_ => ValueTask.FromResult<IConnection>(peer), false);
+    await Until(() => session.State == SessionState.Online);
+    peer.RequestStatus();
+    await Until(() => session.LogError?.Contains("Temporary write failure", StringComparison.Ordinal) == true);
+    await session.SendAsync("ordinary input"u8.ToArray());
+    peer.RequestStatus();
+    await Until(() => peer.Replies == 1);
+    Expect(session.State == SessionState.Online);
+}
+
 async Task InvalidSavedProfiles()
 {
     string path = File("invalid-profiles");
@@ -484,33 +558,87 @@ async Task InvalidSavedProfiles()
     Expect(await System.IO.File.ReadAllTextAsync(path) == damaged);
 }
 
+async Task DuplicateProfiles()
+{
+    string path = File("duplicate-profiles");
+    await ProfileStore.SaveAsync(path, [new("Original", Id: Guid.NewGuid())]);
+    byte[] before = await System.IO.File.ReadAllBytesAsync(path);
+    var original = (await ProfileStore.LoadAsync(path)).Single();
+    SessionProfile[] duplicates =
+    [
+        original with { Name = "Different name" },
+        original with { Name = "original", Id = Guid.NewGuid() }
+    ];
+    foreach (var duplicate in duplicates)
+    {
+        await Throws<InvalidDataException>(() => ProfileStore.SaveAsync(path, [original, duplicate]));
+        Expect((await System.IO.File.ReadAllBytesAsync(path)).SequenceEqual(before));
+        await Throws<InvalidDataException>(() => ProfileStore.UpdateAsync(path, items => [..items, duplicate]));
+        Expect((await System.IO.File.ReadAllBytesAsync(path)).SequenceEqual(before));
+    }
+}
+
 async Task ConcurrentProfiles()
 {
     string path = File("concurrent-profiles");
-    await ProfileStore.SaveAsync(path, [new("before")]);
+    await System.IO.File.WriteAllTextAsync(path, """[{"Name":"before"}]""");
     var legacyA = (await ProfileStore.LoadSavedAsync(path)).Single();
     var legacyB = (await ProfileStore.LoadSavedAsync(path)).Single();
     Expect(legacyA.Id != Guid.Empty && legacyA.Id == legacyB.Id);
-    using var first = StartWriter("from instance one");
-    using var second = StartWriter("from instance two");
+    using var first = StartChild("--profile-add", path, "from instance one");
+    using var second = StartChild("--profile-add", path, "from instance two");
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
     await Task.WhenAll(first.WaitForExitAsync(deadline.Token), second.WaitForExitAsync(deadline.Token));
     Expect(first.ExitCode == 0 && second.ExitCode == 0);
     var saved = await ProfileStore.LoadSavedAsync(path);
     Expect(saved.Length == 3 && saved.Any(item => item.Id == legacyA.Id) &&
         saved.Any(item => item.Name == "from instance one") && saved.Any(item => item.Name == "from instance two"));
+}
 
-    Process StartWriter(string name)
+static Process StartChild(params string[] arguments)
+{
+    string processPath = Environment.ProcessPath ?? throw new InvalidOperationException("Test host path missing.");
+    var start = new ProcessStartInfo(processPath) { UseShellExecute = false };
+    if (Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        start.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
+    foreach (string argument in arguments) start.ArgumentList.Add(argument);
+    return Process.Start(start) ?? throw new InvalidOperationException("Could not start the child process.");
+}
+
+static SshHostKey TestHostKey(string host) => new("ssh-ed25519", "SHA256:fixture-" + host);
+
+async Task ConcurrentHostKeys()
+{
+    string path = File("concurrent-host-keys");
+    var keys = new HostKeys(path);
+    var retired = new SshEndpoint("retired.example", 22, "tester");
+    await keys.VerifyAsync(retired, TestHostKey(retired.Host), (_, _) => Task.FromResult(true), default);
+
+    string[] hosts = ["first.example", "second.example", retired.Host];
+    string[] ready = hosts.Select(_ => File("host-key-ready")).ToArray();
+    using var held = new FileStream(path + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    using var first = StartChild("--host-key-edit", path, hosts[0], "add", ready[0]);
+    using var second = StartChild("--host-key-edit", path, hosts[1], "add", ready[1]);
+    using var forget = StartChild("--host-key-edit", path, hosts[2], "forget", ready[2]);
+    await Until(() => ready.All(System.IO.File.Exists));
+    await Task.Delay(250);
+    Expect(!first.HasExited && !second.HasExited && !forget.HasExited);
+    held.Dispose();
+
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+    await Task.WhenAll(first.WaitForExitAsync(deadline.Token), second.WaitForExitAsync(deadline.Token),
+        forget.WaitForExitAsync(deadline.Token));
+    Expect(first.ExitCode == 0 && second.ExitCode == 0 && forget.ExitCode == 0);
+    foreach (string host in hosts[..2])
+        await keys.VerifyAsync(new(host, 22, "tester"), TestHostKey(host),
+            (_, _) => throw new Exception("A saved key was lost."), default);
+    bool asked = false;
+    await Throws<IOException>(() => keys.VerifyAsync(retired, TestHostKey(retired.Host), (_, _) =>
     {
-        string processPath = Environment.ProcessPath ?? throw new InvalidOperationException("Test host path missing.");
-        var start = new ProcessStartInfo(processPath) { UseShellExecute = false };
-        if (Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            start.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
-        start.ArgumentList.Add("--profile-add");
-        start.ArgumentList.Add(path);
-        start.ArgumentList.Add(name);
-        return Process.Start(start) ?? throw new InvalidOperationException("Could not start the profile writer.");
-    }
+        asked = true;
+        return Task.FromResult(false);
+    }, default));
+    Expect(asked);
 }
 
 async Task SshSettings()
@@ -564,10 +692,11 @@ sealed class PtyProbe : IPtyConnection, IConnection
     public ValueTask DisposeAsync() { Size.Writer.TryComplete(); return ValueTask.CompletedTask; }
 }
 
-sealed class DeviceStatusPeer : IConnection
+sealed class DeviceStatusPeer(bool failFirstReply = false) : IConnection
 {
     private readonly Channel<byte[]> input = Channel.CreateUnbounded<byte[]>();
     private int replies;
+    private bool failReply = failFirstReply;
     public int Replies => Volatile.Read(ref replies);
 
     public void RequestStatus() => input.Writer.TryWrite("\x1b[5n"u8.ToArray());
@@ -584,6 +713,11 @@ sealed class DeviceStatusPeer : IConnection
         token.ThrowIfCancellationRequested();
         if (bytes.Span.SequenceEqual("\x1b[0n"u8))
         {
+            if (failReply)
+            {
+                failReply = false;
+                throw new IOException("Temporary write failure.");
+            }
             Interlocked.Increment(ref replies);
             input.Writer.TryWrite("ready"u8.ToArray());
         }
