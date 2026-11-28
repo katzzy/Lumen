@@ -4,10 +4,12 @@
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/Lumen.ico</ApplicationIcon>
     <PublishTrimmed>false</PublishTrimmed>
     <Product>Lumen Serial Terminal</Product>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="Assets/Lumen.ico" />
     <ProjectReference Include="../Lumen.Core/Lumen.Core.csproj" />
     <ProjectReference Include="../Lumen.Serial/Lumen.Serial.csproj" />
     <ProjectReference Include="../Lumen.Ssh/Lumen.Ssh.csproj" />

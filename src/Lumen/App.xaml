@@ -104,11 +104,12 @@
       <Setter Property="CaretBrush" Value="{StaticResource Accent}"/>
       <Setter Property="MinHeight" Value="32"/>
       <Setter Property="Padding" Value="9,5"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="TextBox">
           <Border x:Name="field" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6">
             <Grid>
-              <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+              <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                             VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
                             HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"/>
               <TextBlock x:Name="placeholder" Visibility="Collapsed" Text="{TemplateBinding Tag}" Margin="{TemplateBinding Padding}"
@@ -122,6 +123,11 @@
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value></Setter>
+      <Style.Triggers>
+        <Trigger Property="AcceptsReturn" Value="True">
+          <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+        </Trigger>
+      </Style.Triggers>
     </Style>
     <Style TargetType="ComboBoxItem">
       <Setter Property="Foreground" Value="{StaticResource Ink}"/>

@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -18,14 +19,21 @@ namespace Lumen;
 
 public partial class MainWindow : Window
 {
+    public static readonly DependencyProperty IsOnlyTabProperty = DependencyProperty.RegisterAttached(
+        "IsOnlyTab", typeof(bool), typeof(MainWindow), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits));
+
+    public static bool GetIsOnlyTab(DependencyObject element) => (bool)element.GetValue(IsOnlyTabProperty);
+    public static void SetIsOnlyTab(DependencyObject element, bool value) => element.SetValue(IsOnlyTabProperty, value);
+
     private static readonly Geometry MaximizeIcon = Geometry.Parse("M 3,3 H 13 V 13 H 3 Z");
     private static readonly Geometry RestoreIcon = Geometry.Parse("M 3,6 H 10 V 13 H 3 Z M 6,4 V 3 H 13 V 10 H 12");
-    private sealed class Workspace(SessionProfile profile)
+    private sealed class Workspace(SessionProfile profile, Action requestRefresh)
     {
         public SessionProfile Profile = profile;
         public Guid SavedProfileId = profile.Id;
         public Session Session = new(profile.Encoding, profile.History);
         public bool Demo, Hex;
+        public bool IsStart => !Demo && Profile is { Name: "New session", Port: "", Ssh: null };
         public long? Offset;
         public readonly LineInput Input = new();
         private (int Manual, long Link) feedbackStamp;
@@ -38,6 +46,7 @@ public partial class MainWindow : Window
             if (stamp != Stamp) return;
             feedbackStamp = stamp;
             linkFeedback = message;
+            requestRefresh();
         }
         public readonly List<string> History = [];
         public int HistoryPosition;
@@ -46,12 +55,20 @@ public partial class MainWindow : Window
         public long SearchRow = -1;
         public int SearchColumn = -1;
         public string SearchQuery = "";
+        public string HexSearchQuery = "";
+        public long HexSearchStart = -1;
     }
 
-    private readonly DispatcherTimer render = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(33) };
+    private readonly DispatcherTimer render = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly DispatcherTimer deviceUpdate = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(350) };
     private string? storePath;
     private Workspace? active;
+    private Session? displayedSession;
+    private const int RefreshStopped = 0, RefreshRunning = 1, RefreshPending = 2;
+    private int refreshState;
+    private (SessionProfile Profile, bool Demo, SessionState State, bool Hex, bool Locked, string Detail, string Feedback, string? LogError)? displayedStatus;
+    private long displayedReceived = -1;
+    private TransferProgress? displayedProgress;
     private readonly HashSet<Task> pendingUiWork = [];
     private string[] devices = [];
     private SessionProfile[] saved = [];
@@ -69,6 +86,8 @@ public partial class MainWindow : Window
             ("Copy selection", () => Copy()), ("Paste", () => Paste()),
             ("Select visible", () => { Console.SelectVisible(); return Task.CompletedTask; }));
         InputMethod.SetIsInputMethodSuspended(Console, false);
+        ((INotifyCollectionChanged)Tabs.Items).CollectionChanged += (_, _) =>
+            SetIsOnlyTab(Tabs, Tabs.Items.Count == 1);
         AddTab(new());
         SourceInitialized += (_, _) => notifications = new(this, () => { deviceUpdate.Stop(); deviceUpdate.Start(); });
         StateChanged += (_, _) =>
@@ -79,7 +98,7 @@ public partial class MainWindow : Window
             AutomationProperties.SetName(MaximizeButton, (string)MaximizeButton.ToolTip);
         };
         deviceUpdate.Tick += async (_, _) => { deviceUpdate.Stop(); await Run(RefreshPorts); };
-        render.Tick += (_, _) => Refresh();
+        render.Tick += RenderPending;
         ContentRendered += FirstRender;
         Closing += CloseWindow;
     }
@@ -132,7 +151,6 @@ public partial class MainWindow : Window
     {
         ContentRendered -= FirstRender;
         if (CheckDiagnostics()) return;
-        render.Start();
         Console.Focus();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         _ = Run(RefreshPorts);
@@ -141,7 +159,7 @@ public partial class MainWindow : Window
 
     private Workspace AddTab(SessionProfile profile, bool demo = false)
     {
-        var tab = new Workspace(profile) { Demo = demo };
+        var tab = new Workspace(profile, RequestRefresh) { Demo = demo };
         var item = new TabItem { Tag = tab };
         UpdateTabHeading(item, tab);
         item.PreviewMouseRightButtonUp += TabMenuClick;
@@ -152,7 +170,7 @@ public partial class MainWindow : Window
 
     private static void UpdateTabHeading(TabItem item, Workspace tab)
     {
-        bool start = !tab.Demo && tab.Profile.Ssh is null && tab.Profile.Port.Length == 0 && tab.Profile.Name == "New session";
+        bool start = tab.IsStart;
         item.Header = start ? "Start" : tab.Profile.Name;
         item.Uid = start ? "HOME" : tab.Demo ? "DEMO" : tab.Profile.Ssh is not null ? "SSH" : "COM";
         item.ToolTip = start ? "Start a session" : $"{item.Uid} · {tab.Profile.Name}";
@@ -171,12 +189,12 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(e.Source, Tabs) || Tabs.SelectedItem is not TabItem { Tag: Workspace next }) return;
         if (active is { } old)
         {
-            if (old.Input.Mode == PromptMode.Password) old.Input.Reset();
+            if (old.Input.Mode == PromptMode.Password) old.Input.Reset(PromptMode.Password);
             old.Offset = Console.Following ? null : Console.Offset;
         }
         active = next;
         RequestTabLayout();
-        Console.Bind(next.Session, next.Hex, next.Profile.Highlights, next.Offset);
+        BindTerminal(next);
         SearchPanel.Visibility = Visibility.Collapsed;
         Refresh(force: true);
         if (IsLoaded) Console.Focus();
@@ -244,24 +262,30 @@ public partial class MainWindow : Window
         OpenMenu(item, menu, placement);
     }
 
-    private ContextMenu TabActionsMenu(TabItem item, Workspace tab) => Menu(
-        (tab.Session.State == SessionState.Offline ? "Connect" : "Disconnect", async () =>
+    private ContextMenu TabActionsMenu(TabItem item, Workspace tab)
+    {
+        var choices = new List<(string, Func<Task>)>
         {
-            Tabs.SelectedItem = item;
-            await Run(() => ConnectFromMenu(tab));
-        }),
-        ("Session settings…", async () =>
-        {
-            Tabs.SelectedItem = item;
-            await Run(() => EditSessionSettings(tab));
-        }),
-        ("Save session", async () =>
+            (tab.Session.State == SessionState.Offline ? "Connect" : "Disconnect", async () =>
+            {
+                Tabs.SelectedItem = item;
+                await Run(() => ConnectFromMenu(tab));
+            }),
+            ("Session settings…", async () =>
+            {
+                Tabs.SelectedItem = item;
+                await Run(() => EditSessionSettings(tab));
+            })
+        };
+        if (!tab.Demo) choices.Add(("Save session", async () =>
         {
             Tabs.SelectedItem = item;
             await Run(() => SaveProfile(tab));
-        }),
-        ("-", () => Task.CompletedTask),
-        ("Close tab", () => CloseTab(item)));
+        }));
+        choices.Add(("-", () => Task.CompletedTask));
+        choices.Add(("Close tab", () => CloseTab(item)));
+        return Menu(choices.ToArray());
+    }
 
     private async void DemoClick(object sender, RoutedEventArgs e) => await Run(OpenDemo);
 
@@ -280,13 +304,17 @@ public partial class MainWindow : Window
 
     private async Task CloseTab(TabItem item)
     {
-        if (item.Tag is not Workspace tab) return;
+        if (item.Tag is not Workspace tab || (tab.IsStart && Tabs.Items.Count == 1)) return;
         await Run(async () =>
         {
             tab.Transfer?.Cancel();
             tab.Script?.Cancel();
             tab.Input.Reset();
             await tab.Session.StopAsync();
+            int index = Tabs.Items.IndexOf(item);
+            if (index < 0 || (tab.IsStart && Tabs.Items.Count == 1)) return;
+            if (ReferenceEquals(Tabs.SelectedItem, item) && Tabs.Items.Count > 1)
+                Tabs.SelectedIndex = index < Tabs.Items.Count - 1 ? index + 1 : index - 1;
             Tabs.Items.Remove(item);
             if (Tabs.Items.Count == 0) AddTab(new());
             RequestTabLayout();
@@ -299,6 +327,12 @@ public partial class MainWindow : Window
             throw new InvalidOperationException("Disconnect to edit the profile. The session menu has live baud and line controls.");
         var profile = tab.Profile.Ssh is null ? Form.Edit(this, tab.Profile, devices) : Form.EditSsh(this, tab.Profile);
         if (profile is null) return;
+        await ApplyProfile(tab, profile);
+        tab.Report(tab.Stamp, "Session settings updated.");
+    }
+
+    private async Task ApplyProfile(Workspace tab, SessionProfile profile)
+    {
         if (tab.Profile.Encoding != profile.Encoding || tab.Profile.History != profile.History)
         {
             await tab.Session.StopAsync();
@@ -309,8 +343,7 @@ public partial class MainWindow : Window
         tab.Profile = profile;
         var item = Tabs.Items.OfType<TabItem>().FirstOrDefault(candidate => ReferenceEquals(candidate.Tag, tab));
         if (item is not null) UpdateTabHeading(item, tab);
-        if (ReferenceEquals(active, tab)) Console.Bind(tab.Session, tab.Hex, profile.Highlights, tab.Offset);
-        tab.Report(tab.Stamp, "Session settings updated.");
+        if (ReferenceEquals(active, tab)) BindTerminal(tab);
     }
 
     private void ToggleLock(Workspace tab)
@@ -325,41 +358,93 @@ public partial class MainWindow : Window
     {
         tab.Hex = !tab.Hex;
         tab.Offset = null;
-        Console.Bind(tab.Session, tab.Hex, tab.Profile.Highlights, null);
+        BindTerminal(tab);
         Console.Focus();
         Refresh(force: true);
+    }
+
+    private void BindTerminal(Workspace tab)
+    {
+        if (displayedSession != tab.Session)
+        {
+            if (displayedSession is not null) displayedSession.Changed -= RequestRefresh;
+            displayedSession = tab.Session;
+            displayedSession.Changed += RequestRefresh;
+        }
+        Console.Bind(tab.Session, tab.Hex, tab.Profile.Highlights, tab.Offset);
+    }
+
+    private void RequestRefresh()
+    {
+        if (Interlocked.Exchange(ref refreshState, RefreshPending) != RefreshStopped) return;
+        Dispatcher.InvokeAsync(() => { if (!closing) render.Start(); }, DispatcherPriority.Input);
+    }
+
+    private void RenderPending(object? sender, EventArgs args)
+    {
+        if (Interlocked.CompareExchange(ref refreshState, RefreshRunning, RefreshPending) == RefreshPending)
+            Refresh();
+        else if (Interlocked.CompareExchange(ref refreshState, RefreshStopped, RefreshRunning) == RefreshRunning)
+            render.Stop();
     }
 
     private void Refresh(bool force = false)
     {
         if (active is not { } tab || closing) return;
-        Console.UpdateViewport(force);
-        SyncScroll();
-        var state = tab.Session.State;
+        if (Console.UpdateViewport(force)) SyncScroll();
+        var session = tab.Session;
+        var state = session.State;
+        long received = session.Received;
         Query.Tag = tab.Hex ? "Find hexadecimal bytes" : "Find in scrollback";
         DrawPrompt(tab);
-        EmptyState.Visibility = state == SessionState.Offline && tab.Session.Received == 0 && !tab.Demo &&
-            tab.Profile.Ssh is null && tab.Profile.Port.Length == 0 && tab.Input.Mode == PromptMode.None
+        EmptyState.Visibility = state == SessionState.Offline && received == 0 &&
+            tab.IsStart && tab.Input.Mode == PromptMode.None
             ? Visibility.Visible : Visibility.Collapsed;
-        string target = tab.Profile.Ssh is { } endpoint ? "SSH " + endpoint.Display : tab.Demo ? "Memory loopback" : tab.Profile.Port;
-        if (tab.Profile.Ssh is null && !tab.Demo && tab.Profile.Port.Length != 0)
+        var status = (tab.Profile, tab.Demo, state, tab.Hex, session.Locked, session.Detail, tab.Feedback, session.LogError);
+        if (displayedStatus != status)
         {
-            var settings = tab.Profile.Settings;
+            displayedStatus = status;
+            UpdateStatus(status);
+        }
+        if (displayedReceived != received)
+        {
+            displayedReceived = received;
+            Counters.Text = $"RX {received:N0} B";
+        }
+        var progress = tab.Transfer is null ? null : tab.Progress;
+        if (displayedProgress == progress) return;
+        displayedProgress = progress;
+        TransferBar.Visibility = progress is null ? Visibility.Collapsed : Visibility.Visible;
+        if (progress is null) return;
+        TransferProgressBar.IsIndeterminate = progress.Total is null;
+        TransferProgressBar.Maximum = Math.Max(1, progress.Total ?? 1);
+        TransferProgressBar.Value = Math.Min(TransferProgressBar.Maximum, progress.Bytes);
+        TransferText.Text = $"{progress.Bytes:N0} B · {progress.Retries} retries";
+    }
+
+    private void UpdateStatus((SessionProfile Profile, bool Demo, SessionState State, bool Hex, bool Locked,
+        string Detail, string Feedback, string? LogError) values)
+    {
+        var (profile, demo, state, hex, locked, detail, feedback, logError) = values;
+        string target = profile.Ssh is { } endpoint ? "SSH " + endpoint.Display : demo ? "Memory loopback" : profile.Port;
+        if (profile.Ssh is null && !demo && profile.Port.Length != 0)
+        {
+            var settings = profile.Settings;
             string stop = settings.StopBits switch { StopBits.OneAndHalf => "1.5", StopBits.Two => "2", _ => "1" };
             target += $"  /  {settings.Baud} baud · {settings.DataBits}{settings.Parity.ToString()[0]}{stop}";
         }
-        string status = state == SessionState.Online ? $"{target}  /  {tab.Profile.Encoding}" :
+        string status = state == SessionState.Online ? $"{target}  /  {profile.Encoding}" :
             target.Length == 0 ? state.ToString() : $"{state}  /  {target}";
-        if (tab.Hex) status += "  /  Hex";
-        if (tab.Session.Locked) status += "  /  Locked";
-        string details = string.Join("   ·   ", new[] { tab.Session.Detail, tab.Feedback, tab.Session.LogError }
+        if (hex) status += "  /  Hex";
+        if (locked) status += "  /  Locked";
+        string details = string.Join("   ·   ", new[] { detail, feedback, logError }
             .Where(x => !string.IsNullOrWhiteSpace(x)));
         string message = details.Length == 0 ? status : status + "   ·   " + details;
         string tone = state switch
         {
             SessionState.Online => "Online",
             SessionState.Connecting or SessionState.Retrying => "Warning",
-            _ when tab.Session.Detail.Length > 0 => "Error",
+            _ when detail.Length > 0 => "Error",
             _ => "Muted"
         };
         if (!Equals(StatusDot.Tag, tone))
@@ -372,15 +457,6 @@ public partial class MainWindow : Window
             Status.Text = message;
             if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
                 UIElementAutomationPeer.CreatePeerForElement(Status)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
-        }
-        Counters.Text = $"RX {tab.Session.Received:N0} B";
-        TransferBar.Visibility = tab.Transfer is null ? Visibility.Collapsed : Visibility.Visible;
-        if (tab.Progress is { } progress)
-        {
-            TransferProgressBar.IsIndeterminate = progress.Total is null;
-            TransferProgressBar.Maximum = Math.Max(1, progress.Total ?? 1);
-            TransferProgressBar.Value = Math.Min(TransferProgressBar.Maximum, progress.Bytes);
-            TransferText.Text = $"{progress.Bytes:N0} B · {progress.Retries} retries";
         }
     }
 
@@ -421,19 +497,15 @@ public partial class MainWindow : Window
         catch (OperationCanceledException ex) { tab?.Report(stamp, "Canceled. " + ex.Message); }
         catch (Exception ex) { tab?.Report(stamp, ex.Message); }
         finally { if (pending is not null) pendingUiWork.Remove(pending); }
-        Refresh(force: true);
+        Refresh();
     }
 
     private async void TerminalTextInput(object sender, TextCompositionEventArgs e)
     {
         if (e.Handled || active is not { } tab || e.Text.Length == 0 || char.IsControl(e.Text[0])) return;
         e.Handled = true;
-        if (HasPrompt(tab))
-        {
-            tab.Input.Insert(e.Text);
-            DrawPrompt(tab);
-            return;
-        }
+        if (InsertPromptText(tab, e.Text)) return;
+        if (tab.IsStart || IsSshConnecting(tab)) return;
         await Run(() => TerminalSend(e.Text));
     }
 
@@ -456,7 +528,7 @@ public partial class MainWindow : Window
         if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.V ||
             modifiers == ModifierKeys.Shift && e.Key == Key.Insert)
         { e.Handled = true; await Run(Paste); return; }
-        if ((HasPrompt(tab) || tab.Profile.Ssh is not null && tab.Session.State == SessionState.Connecting) &&
+        if ((HasPrompt(tab) || IsSshConnecting(tab)) &&
             (modifiers == ModifierKeys.Control && e.Key == Key.C || modifiers == ModifierKeys.None &&
                 e.Key is Key.Escape or Key.Enter or Key.Back or Key.Delete or Key.Home or Key.End or Key.Left or Key.Right or Key.Up or Key.Down))
         {
@@ -464,6 +536,7 @@ public partial class MainWindow : Window
             await Run(() => PromptKey(tab, e.Key, modifiers));
             return;
         }
+        if (tab.IsStart && !HasPrompt(tab)) return;
         if (modifiers == ModifierKeys.Shift && e.Key is Key.PageDown or Key.PageUp)
         {
             Console.ScrollTo(Console.Offset + (e.Key == Key.PageUp ? -Console.VisibleRows : Console.VisibleRows));
@@ -500,12 +573,8 @@ public partial class MainWindow : Window
         if (active is not { } tab || !Clipboard.ContainsText()) return;
         var stamp = tab.Stamp;
         string text = Clipboard.GetText();
-        if (HasPrompt(tab))
-        {
-            tab.Input.Insert(text);
-            DrawPrompt(tab);
-            return;
-        }
+        if (InsertPromptText(tab, text)) return;
+        if (tab.IsStart || IsSshConnecting(tab)) return;
         var profile = tab.Profile;
         await tab.Session.PasteAsync(text, TerminalInput.Ending(profile.Newline), profile.PasteDelayMs, profile.Echo);
         tab.Report(stamp, "Paste sent.");
@@ -547,69 +616,85 @@ public partial class MainWindow : Window
     {
         if (active is not { } tab || Query.Text.Length == 0) return;
         string query = Query.Text;
+        if (tab.Hex)
+        {
+            await FindHex(tab, query, reverse);
+            return;
+        }
         long start = tab.SearchQuery == query ? tab.SearchRow : Console.Offset;
         int column = tab.SearchQuery == query ? tab.SearchColumn : reverse ? int.MaxValue : -1;
         var terminal = tab.Session.Terminal;
-        bool hex = tab.Hex;
-        int hexWidth = Console.HexColumns;
         var result = await Task.Run<(long Row, int Begin, int End)>(() =>
         {
-            if (hex)
+            long first;
+            ReadOnlyMemory<Cell>[] lines;
+            lock (terminal.Sync)
             {
-                var (offset, bytes) = tab.Session.RecentBytes();
-                byte[] needle = TerminalInput.ParseHex(query);
-                if (needle.Length == 0) return (Row: -1L, Begin: 0, End: 0);
-                int width = hexWidth;
-                int from = (int)Math.Clamp(start * width - offset + (column == int.MaxValue ? width : Math.Max(0, (column - 10) / 3)), 0, bytes.Length);
-                int position = reverse ? bytes.AsSpan(0, from).LastIndexOf(needle) :
-                    bytes.AsSpan(Math.Min(bytes.Length, from + (column < 0 ? 0 : 1))).IndexOf(needle);
-                if (!reverse && position >= 0) position += Math.Min(bytes.Length, from + (column < 0 ? 0 : 1));
-                if (position < 0) position = reverse ? bytes.AsSpan().LastIndexOf(needle) : bytes.AsSpan().IndexOf(needle);
-                if (position >= 0)
-                {
-                    long absolute = offset + position;
-                    int begin = 10 + (int)(absolute % width) * 3;
-                    return (absolute / width, begin, begin + Math.Min(needle.Length, width - (int)(absolute % width)) * 3 - 1);
-                }
+                lines = new ReadOnlyMemory<Cell>[(int)(terminal.EndRow - terminal.FirstRow)];
+                (first, _) = terminal.ReadRows(terminal.FirstRow, lines);
             }
-            else
+            if (lines.Length != 0)
             {
-                var (first, lines) = terminal.Snapshot(0, int.MaxValue);
-                if (lines.Length != 0)
+                long end = first + lines.Length;
+                long row = Math.Clamp(start, first, end - 1);
+                for (long i = 0; i <= end - first; i++)
                 {
-                    long end = first + lines.Length;
-                    long row = Math.Clamp(start, first, end - 1);
-                    for (long i = 0; i <= end - first; i++)
+                    var cells = lines[(int)(row - first)].Span;
+                    var map = new List<int>();
+                    var buffer = new System.Text.StringBuilder();
+                    for (int c = 0; c < cells.Length; c++)
                     {
-                        var cells = lines[(int)(row - first)];
-                        var map = new List<int>();
-                        var buffer = new System.Text.StringBuilder();
-                        for (int c = 0; c < cells.Length; c++)
-                        {
-                            string text = cells[c].Text ?? " ";
-                            buffer.Append(text);
-                            for (int j = 0; j < text.Length; j++) map.Add(c);
-                        }
-                        string line = buffer.ToString().TrimEnd();
-                        int before = i == 0 ? column : reverse ? int.MaxValue : -1;
-                        int at = reverse
-                            ? FindBackward(line, query, map, before)
-                            : FindForward(line, query, map, before);
-                        if (at >= 0) return (row, map[at], map[at + query.Length - 1]);
-                        row += reverse ? -1 : 1;
-                        if (row < first) row = end - 1;
-                        else if (row >= end) row = first;
+                        string text = cells[c].Text ?? " ";
+                        buffer.Append(text);
+                        for (int j = 0; j < text.Length; j++) map.Add(c);
                     }
+                    string line = buffer.ToString().TrimEnd();
+                    int before = i == 0 ? column : reverse ? int.MaxValue : -1;
+                    int at = reverse
+                        ? FindBackward(line, query, map, before)
+                        : FindForward(line, query, map, before);
+                    if (at >= 0) return (row, map[at], map[at + query.Length - 1]);
+                    row += reverse ? -1 : 1;
+                    if (row < first) row = end - 1;
+                    else if (row >= end) row = first;
                 }
             }
             return (Row: -1L, Begin: 0, End: 0);
         });
-        if (!ReferenceEquals(active, tab) || Query.Text != query || tab.Hex != hex) return;
+        if (!ReferenceEquals(active, tab) || Query.Text != query || tab.Hex || tab.Session.Terminal != terminal) return;
         tab.SearchQuery = query;
         tab.SearchRow = result.Row;
         tab.SearchColumn = result.Begin;
         if (result.Row >= 0) Console.Highlight(result.Row, result.Begin, result.End);
         tab.Report(tab.Stamp, result.Row >= 0 ? null : "No matching output.");
+    }
+
+    private async Task FindHex(Workspace tab, string query, bool reverse)
+    {
+        byte[] needle = TerminalInput.ParseHex(query);
+        var session = tab.Session;
+        int width = Console.HexColumns;
+        bool repeat = tab.HexSearchQuery == query && tab.HexSearchStart >= 0;
+        long start = repeat ? tab.HexSearchStart : (Console.Offset + (reverse ? Console.VisibleRows : 0)) * width;
+        long match = await Task.Run(() =>
+        {
+            if (needle.Length == 0) return -1L;
+            var (offset, bytes) = session.RecentBytes();
+            var data = bytes.AsSpan();
+            long next = start - offset + (repeat && !reverse ? 1 : 0);
+            int from = (int)Math.Clamp(next, 0, bytes.Length);
+            // Reverse search may match a sequence starting before the boundary and ending after it.
+            int limit = (int)Math.Clamp(next + needle.Length - 1L, 0, bytes.Length);
+            int found = reverse ? data[..limit].LastIndexOf(needle) : data[from..].IndexOf(needle);
+            if (found >= 0) return offset + found + (reverse ? 0 : from);
+            found = reverse ? data.LastIndexOf(needle) : data.IndexOf(needle);
+            return found < 0 ? -1 : offset + found;
+        });
+        if (!ReferenceEquals(active, tab) || Query.Text != query || !tab.Hex || tab.Session != session) return;
+        bool selected = match >= 0 && Console.HighlightHex(match, needle.Length);
+        tab.HexSearchQuery = query;
+        tab.HexSearchStart = selected ? match : -1;
+        tab.Report(tab.Stamp, selected ? null : "No matching output.");
     }
 
     private static int FindForward(string line, string query, List<int> map, int column)
@@ -655,6 +740,7 @@ public partial class MainWindow : Window
         e.Cancel = true;
         if (closing) return;
         closing = true;
+        if (displayedSession is not null) displayedSession.Changed -= RequestRefresh;
         await Dispatcher.Yield(DispatcherPriority.Normal);
         render.Stop();
         deviceUpdate.Stop();

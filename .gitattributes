@@ -1,0 +1,2 @@
+src/Lumen.Core/Session.cs whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/Lumen/TerminalView.cs whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

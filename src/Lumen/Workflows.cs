@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -221,7 +222,12 @@ public partial class MainWindow
         tab.Transfer = cancel;
         tab.Progress = new(0, null, 0);
         tab.Report(stamp, sending ? "Sending " + Path.GetFileName(path) : "Receiving into " + Path.GetFileName(path));
-        var progress = new Progress<TransferProgress>(p => { if (ReferenceEquals(tab.Transfer, cancel) && tab.Stamp == stamp) tab.Progress = p; });
+        var progress = new Progress<TransferProgress>(p =>
+        {
+            if (!ReferenceEquals(tab.Transfer, cancel) || tab.Stamp != stamp || tab.Progress == p) return;
+            tab.Progress = p;
+            if (ReferenceEquals(active, tab)) RequestRefresh();
+        });
         try
         {
             await tab.Session.TransferAsync((wire, token) =>
@@ -256,26 +262,26 @@ public partial class MainWindow
             var dialog = new SessionDialog(this, devices);
             if (dialog.ShowDialog() != true || dialog.Profile is not { } profile) return;
             bool save = dialog.Save;
-            bool replaceNamed = false;
-            if (save && saved.Any(existing => SameName(existing.Name, profile.Name)))
+            SessionProfile? replacement = null;
+            if (save && saved.FirstOrDefault(existing => SameName(existing.Name, profile.Name)) is { } named)
             {
                 var reply = MessageBox.Show(this,
                     $"Replace the saved session “{profile.Name}”? Choose No to open without saving.",
                     "Save session", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.No);
                 if (reply == MessageBoxResult.Cancel) return;
                 save = reply == MessageBoxResult.Yes;
-                replaceNamed = save;
+                if (save) replacement = named;
             }
-            await OpenProfile(profile, save, replaceNamed);
+            await OpenProfile(profile, save, replacement);
         }
         finally { newSessionOpen = false; }
     }
 
-    private async Task OpenProfile(SessionProfile profile, bool save = false, bool replaceNamed = false)
+    private async Task OpenProfile(SessionProfile profile, bool save = false, SessionProfile? replacement = null)
     {
         TabItem? starter = Tabs.SelectedItem is TabItem
         {
-            Tag: Workspace { Demo: false, Profile: { Name: "New session", Port: "", Ssh: null },
+            Tag: Workspace { IsStart: true,
                 Session: { State: SessionState.Offline, Received: 0 }, Input: { Mode: PromptMode.None, Text: "" } }
         } item ? item : null;
         Workspace tab = AddTab(profile);
@@ -283,7 +289,7 @@ public partial class MainWindow
         Console.Focus();
         try
         {
-            if (save) await SaveProfile(tab, replaceNamed);
+            if (save) await SaveProfile(tab, replacement);
             if (!closing && Tabs.Items.OfType<TabItem>().Any(existing => ReferenceEquals(existing.Tag, tab)))
                 await Connect(tab);
         }
@@ -320,13 +326,13 @@ public partial class MainWindow
             choices.Add((type + "   " + profile.Name.Replace("_", "__"), () => OpenSavedProfile(profile)));
         }
         if (choices.Count > 0) choices.Add(("-", () => Task.CompletedTask));
+        choices.Add(("Reload saved sessions", async () =>
+        {
+            await LoadSaved();
+            tab.Report(tab.Stamp, "Saved sessions reloaded.");
+        }));
+        if (!tab.Demo) choices.Add(("Save current session", () => SaveProfile(tab)));
         choices.AddRange([
-            ("Reload saved sessions", async () =>
-            {
-                await LoadSaved();
-                tab.Report(tab.Stamp, "Saved sessions reloaded.");
-            }),
-            ("Save current session", () => SaveProfile(tab)),
             ("Import profiles…", () => ImportProfiles(tab)),
             ("Export saved profiles…", () => ExportProfiles(tab)),
             ("Delete saved profile…", () => DeleteProfile(tab))
@@ -357,20 +363,47 @@ public partial class MainWindow
         finally { profileGate.Release(); }
     }
 
-    private async Task SaveProfile(Workspace tab, bool replaceNamed = true)
+    private sealed class ProfileNameConflict(SessionProfile existing) : Exception
     {
+        public SessionProfile Existing { get; } = existing;
+    }
+
+    private async Task SaveProfile(Workspace tab, SessionProfile? replacement = null,
+        Func<SessionProfile, bool>? confirmReplace = null)
+    {
+        if (tab.Demo) throw new InvalidOperationException("Memory demo sessions are temporary.");
         var profile = tab.Profile;
         var id = tab.SavedProfileId;
-        var next = await UpdateSaved(tab, items =>
+        string? confirmed = replacement is null ? null : JsonSerializer.Serialize(replacement);
+        SessionProfile[] next;
+        while (true)
         {
-            var original = items.FirstOrDefault(item => item.Id == id);
-            var named = items.FirstOrDefault(item => SameName(item.Name, profile.Name));
-            if (named is not null && (original is not null ? original.Id != named.Id : !replaceNamed))
-                throw new IOException("Another saved session already has this name.");
-            var replaced = original ?? named;
-            var updated = profile with { Id = replaced?.Id ?? Guid.NewGuid() };
-            return items.Where(item => item.Id != updated.Id).Append(updated).ToArray();
-        }, "Session saved.");
+            try
+            {
+                next = await UpdateSaved(tab, items =>
+                {
+                    var original = items.FirstOrDefault(item => item.Id == id);
+                    var named = items.FirstOrDefault(item => SameName(item.Name, profile.Name));
+                    if (named is not null && original is not null && named.Id != original.Id)
+                        throw new IOException("Another saved session already has this name.");
+                    if (named is not null && original is null &&
+                        (confirmed is null || JsonSerializer.Serialize(named) != confirmed))
+                        throw new ProfileNameConflict(named);
+                    var updated = profile with { Id = (original ?? named)?.Id ?? Guid.NewGuid() };
+                    return items.Where(item => item.Id != updated.Id).Append(updated).ToArray();
+                }, "Session saved.");
+                break;
+            }
+            catch (ProfileNameConflict conflict)
+            {
+                var existing = conflict.Existing;
+                bool accepted = confirmReplace?.Invoke(existing) ?? (MessageBox.Show(this,
+                    $"Replace the saved session “{existing.Name}”?", "Save session",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
+                if (!accepted) return;
+                confirmed = JsonSerializer.Serialize(existing);
+            }
+        }
         Guid savedId = next.Single(item => SameName(item.Name, profile.Name)).Id;
         foreach (var item in Tabs.Items.OfType<TabItem>())
             if (item.Tag is Workspace other && other != tab && other.SavedProfileId == savedId)
@@ -439,6 +472,7 @@ public partial class MainWindow
             savedLoadFailed = true;
             throw new IOException("Session save blocked. " + ex.Message + " Repair the file and reload saved sessions.", ex);
         }
+        catch (ProfileNameConflict) { throw; }
         catch (Exception ex) { throw new IOException("Session save failed. " + ex.Message, ex); }
         finally { profileGate.Release(); }
     }

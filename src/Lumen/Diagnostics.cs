@@ -15,7 +15,6 @@ public partial class MainWindow
     {
         string[] args = Environment.GetCommandLineArgs();
         if (args.Length != 3 || args[1] is not ("--smoke" or "--benchmark")) return false;
-        render.Start();
         _ = RunDiagnostics(args[1], Path.GetFullPath(args[2]));
         return true;
     }
@@ -29,26 +28,83 @@ public partial class MainWindow
             if (mode == "--smoke")
             {
                 await RenderWait();
+                await CheckStartTab();
+                if (Icon is not BitmapFrame { PixelWidth: > 0 })
+                    throw new InvalidOperationException("The Lumen window icon did not load.");
                 Capture(Path.Combine(output, "empty.png"), dpi.PixelsPerInchX);
                 var setup = active!;
+                await ApplyProfile(setup, setup.Profile with { Encoding = "GB18030", History = 1234 });
+                var configuredSession = setup.Session;
                 Console.Focus();
-                ComposeTerminalText("ssh tester@example.invalid");
+                BeginSshShell();
+                if (!Console.AutomationText().Contains("lumen> ssh ") || EmptyState.Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("The explicit SSH command prompt did not open.");
+                ComposeTerminalText("tester@example.invalid");
                 await SubmitPrompt(setup);
-                if (setup.Input.Mode != PromptMode.Password || setup.Profile.Ssh?.Host != "example.invalid")
+                if (setup.Input.Mode != PromptMode.Password || setup.Profile.Ssh?.Host != "example.invalid" ||
+                    setup.Profile.Encoding != "GB18030" || setup.Profile.History != 1234 || setup.Session != configuredSession)
                     throw new InvalidOperationException("Inline SSH launch failed.");
                 ComposeTerminalText("smoke-placeholder-secret");
                 if (setup.Input.SecretLength == 0 || Console.AutomationText().Contains("smoke-placeholder-secret"))
                     throw new InvalidOperationException("The SSH password prompt is not hidden.");
+                var oldSecret = setup.Input.Secret!;
+                var sshTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
+                AddTab(new("Password switch test"), demo: true);
+                var otherTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
+                Tabs.SelectedItem = sshTab;
+                if (setup.Input.Mode != PromptMode.Password || setup.Input.SecretLength != 0 || oldSecret.Any(c => c != '\0'))
+                    throw new InvalidOperationException("Switching tabs left a password behind or exited password mode.");
+                ComposeTerminalText("fresh-");
+                if (!InsertPromptText(setup, "paste") || !Console.AutomationText().Contains("Password:") ||
+                    Console.AutomationText().Contains("fresh-") || Console.AutomationText().Contains("paste"))
+                    throw new InvalidOperationException("Typing or pasting after returning to SSH exposed the password.");
                 await RenderWait();
                 Capture(Path.Combine(output, "ssh-password.png"), dpi.PixelsPerInchX);
-                setup.Input.Reset();
+                byte[] submitted = setup.Input.TakePassword();
+                try
+                {
+                    if (!submitted.AsSpan().SequenceEqual("fresh-paste"u8) || setup.Input.SecretLength != 0)
+                        throw new InvalidOperationException("Submitting the password reused characters typed before switching tabs.");
+                }
+                finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(submitted); }
+                await CloseTab(otherTab);
                 using var trustDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 var trust = AskHostTrust(setup, new Lumen.Ssh.SshHostKey("ssh-ed25519",
                     "SHA256:0000000000000000000000000000000000000000000"), trustDeadline.Token);
                 await Until(() => setup.Input.Mode == PromptMode.Trust);
                 ComposeTerminalText("no");
                 await SubmitPrompt(setup);
+                if (setup.Input.Mode == PromptMode.Trust || Console.AutomationText().Contains("Trust this key?"))
+                    throw new InvalidOperationException("The host key prompt was not dismissed on submission.");
                 if (await trust) throw new InvalidOperationException("Declined host key was accepted.");
+
+                var accepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                await setup.Session.StartAsync(async token =>
+                {
+                    accepted.SetResult(await AskHostTrust(setup, new Lumen.Ssh.SshHostKey("ssh-ed25519",
+                        "SHA256:1111111111111111111111111111111111111111111"), token));
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    throw new InvalidOperationException("The simulated handshake was not canceled.");
+                }, reconnect: false);
+                await Until(() => setup.Input.Mode == PromptMode.Trust);
+                ComposeTerminalText("yes");
+                await PromptKey(setup, System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.None);
+                await PromptKey(setup, System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.None);
+                if (setup.Input.Mode != PromptMode.None || Console.AutomationText().Contains("Trust this key?") ||
+                    !await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5)))
+                    throw new InvalidOperationException("Host key acceptance did not return to the connecting state.");
+                await setup.Session.StopAsync();
+                await setup.Session.StartAsync(_ => ValueTask.FromResult<IConnection>(new DemoConnection(welcome: false)), reconnect: false);
+                await Until(() => setup.Session.State == SessionState.Online && Status.Text.Contains("GB18030"));
+                long beforeEcho = setup.Session.Revision;
+                await TerminalSend("中文");
+                await Until(() => setup.Session.Received == 4 && Console.DrawnRevision > beforeEcho &&
+                    Console.DrawnRevision == setup.Session.Revision);
+                if (!setup.Session.RecentBytes().Bytes.AsSpan().SequenceEqual(new byte[] { 0xD6, 0xD0, 0xCE, 0xC4 }) ||
+                    !Console.AutomationText().Contains("中文"))
+                    throw new InvalidOperationException("The converted SSH session did not round-trip GB18030 text. Bytes: " +
+                        Convert.ToHexString(setup.Session.RecentBytes().Bytes) + ", first row: " +
+                        Terminal.Text(setup.Session.Terminal.At(setup.Session.Terminal.ScreenRow)));
                 await CloseTab((System.Windows.Controls.TabItem)Tabs.SelectedItem);
                 await CheckSavedSessions(output, dpi.PixelsPerInchX);
             }
@@ -60,6 +116,10 @@ public partial class MainWindow
             await Until(() => contains("内存回环") && Console.DrawnRevision == tab.Session.Revision);
             if (mode == "--smoke")
             {
+                var demoTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
+                if (SavedSessionsMenu(tab).Items.OfType<System.Windows.Controls.MenuItem>().Any(item => Equals(item.Header, "Save current session")) ||
+                    TabActionsMenu(demoTab, tab).Items.OfType<System.Windows.Controls.MenuItem>().Any(item => Equals(item.Header, "Save session")))
+                    throw new InvalidOperationException("The temporary demo offered to save an unsupported profile.");
                 await tab.Session.SendAsync(tab.Session.Encoding.GetBytes("\x1b[32mOK\x1b[0m  Link established\r\n192.168.1.1 login: "));
                 await Until(() => contains("Link established") && Console.DrawnRevision == tab.Session.Revision);
                 CheckTitleAlignment();
@@ -72,10 +132,54 @@ public partial class MainWindow
                 Capture(Path.Combine(output, "narrow-150-percent-surface.png"), 144);
                 Width = 820;
                 Height = 550;
+                await RenderWait();
                 ToggleHex(tab);
+                int hexWidth = Console.HexColumns;
+                if (hexWidth != 16) throw new InvalidOperationException("The wide Hex view does not show 16 bytes per row.");
+                long beforeHex = tab.Session.Received;
+                int padding = hexWidth - 1 - (int)(beforeHex % hexWidth);
+                var crossing = new byte[padding + 2];
+                crossing[^2] = 0xA5;
+                crossing[^1] = 0x5A;
+                await tab.Session.SendAsync(crossing);
+                await Until(() => tab.Session.Received == beforeHex + crossing.Length && Console.DrawnRevision == tab.Session.Revision);
+                Query.Text = "A5 5A";
+                await Find(false);
+                if (Console.SelectedText() != "A5 5A" || tab.HexSearchStart != beforeHex + padding)
+                    throw new InvalidOperationException("Hex search did not select and copy both rows of the match.");
                 await RenderWait();
                 Capture(Path.Combine(output, "hex.png"), dpi.PixelsPerInchX);
+                Width = 450;
+                await RenderWait();
+                if (Console.HexColumns == hexWidth || Console.SelectedText() != "A5 5A")
+                    throw new InvalidOperationException("Resizing shifted the Hex match away from its original bytes.");
+                await CheckHexMatchExpiry();
+                Width = 820;
+                await RenderWait();
                 ToggleHex(tab);
+                long scrollHead;
+                lock (terminal.Sync) scrollHead = terminal.ScreenRow + terminal.CursorY + 1;
+                string scrollText = "\r\nreview-scroll-head\r\n" +
+                    string.Concat(Enumerable.Repeat("review-scroll-fill\r\n", Console.VisibleRows * 2)) +
+                    "review-scroll-tail\r\n";
+                await tab.Session.SendAsync(tab.Session.Encoding.GetBytes(scrollText));
+                await Until(() => contains("review-scroll-tail") && Console.DrawnRevision == tab.Session.Revision &&
+                    Counters.Text == $"RX {tab.Session.Received:N0} B");
+                Console.ScrollTo(scrollHead);
+                await RenderWait();
+                if (!Console.AutomationText().Contains("review-scroll-head"))
+                    throw new InvalidOperationException("Scrollback did not show the retained terminal row.");
+                AddTab(new("Scrollback switch test"), demo: true);
+                var scratchTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
+                await RenderWait();
+                if (Console.AutomationText().Contains("review-scroll-head"))
+                    throw new InvalidOperationException("Switching tabs reused terminal rows from the previous session.");
+                Tabs.SelectedItem = demoTab;
+                await RenderWait();
+                if (Console.Offset != scrollHead || !Console.AutomationText().Contains("review-scroll-head"))
+                    throw new InvalidOperationException("Returning to the terminal did not restore the scrolled view.");
+                await CloseTab(scratchTab);
+                Console.ScrollTo(Console.Bounds().Last);
                 double terminalHeight = Console.ActualHeight;
                 OpenFind();
                 await RenderWait();
@@ -117,7 +221,7 @@ public partial class MainWindow
                 await Until(() => tab.Session.State == SessionState.Offline);
                 if (tab.Session.State != SessionState.Offline || tabs != 2) throw new InvalidOperationException("Tab lifecycle failed.");
                 File.WriteAllText(Path.Combine(output, "smoke.json"), JsonSerializer.Serialize(new
-                { Passed = true, ActualDpi = dpi.PixelsPerInchX, Checks = "window and chrome, title bar alignment in wide and narrow windows, serial and SSH new-session dialogs, save/reload/open, reuse and replacement of an open saved session, cards, direct terminal input, ANSI, CJK, Hex, floating search keeps viewport height, lock, tab menu disconnect, inline SSH and host key rejection" }));
+                { Passed = true, ActualDpi = dpi.PixelsPerInchX, Checks = "window icon and chrome, Start tab, new-session dialogs, same-name save confirmation and recovery, temporary demo menus, SSH password reset and hidden input across tabs, GB18030 SSH loopback, host-key confirmation, cross-row Hex matching, resize and expiry, scrollback and cache isolation across tabs, RX status, ANSI, CJK, search and terminal controls" }));
             }
             else
             {
@@ -188,6 +292,74 @@ public partial class MainWindow
         { RoutedEvent = System.Windows.Input.TextCompositionManager.TextInputEvent });
     }
 
+    private static async Task CheckHexMatchExpiry()
+    {
+        await using var session = new Session("UTF-8", 0);
+        await session.StartAsync(_ => ValueTask.FromResult<IConnection>(new DemoConnection(welcome: false)), reconnect: false);
+        await Until(() => session.State == SessionState.Online);
+        var view = new TerminalView();
+        view.Bind(session, showHex: true, highlights: null, viewOffset: null);
+        await Send([0xA5]);
+        await Send([0x5A]);
+        if (!view.HighlightHex(0, 2) || view.SelectedText() != "A5 5A")
+            throw new InvalidOperationException("The Hex expiry fixture could not select its initial match.");
+
+        byte[] chunk = new byte[4096];
+        for (int i = 0; i < 23; i++) await Send(chunk);
+        await Send(chunk[..4095]);
+        if (!session.ContainsRecentRange(1, 2) || view.HasSelection || view.SelectedText() != "")
+            throw new InvalidOperationException("Copy accepted a partially expired Hex match before the next refresh.");
+        view.UpdateViewport(force: true);
+        if (view.HasSelection || view.SelectedText() != "" || view.HighlightHex(0, 2))
+            throw new InvalidOperationException("Refreshing or applying a stale Hex search retained a partial match.");
+        if (!view.HighlightHex(1, 1) || view.SelectedText() != "5A")
+            throw new InvalidOperationException("The first retained byte should remain searchable.");
+
+        await Send([0]);
+        view.UpdateViewport(force: true);
+        if (view.HasSelection || view.SelectedText() != "" || view.HighlightHex(session.Received, 1))
+            throw new InvalidOperationException("A fully expired or out-of-range Hex match could still be selected.");
+
+        async Task Send(byte[] bytes)
+        {
+            long target = session.Received + bytes.Length;
+            await session.SendAsync(bytes);
+            await Until(() => session.Received == target);
+        }
+    }
+
+    private async Task CheckStartTab()
+    {
+        var start = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
+        var startWorkspace = active!;
+        System.Windows.Controls.Button CloseButton() =>
+            (System.Windows.Controls.Button)start.Template.FindName("closeTab", start);
+        if (!startWorkspace.IsStart || EmptyState.Visibility != Visibility.Visible ||
+            Console.AutomationText().Contains("lumen>") || CloseButton().Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException($"The only Start tab should show the welcome page without a prompt or close button. " +
+                $"Start={startWorkspace.IsStart}, welcome={EmptyState.Visibility}, prompt={HasPrompt(startWorkspace)}, close={CloseButton().Visibility}.");
+        await CloseTab(start);
+        if (!ReferenceEquals(Tabs.SelectedItem, start))
+            throw new InvalidOperationException("The only Start tab was replaced.");
+
+        var otherWorkspace = AddTab(new("Start tab test"), demo: true);
+        var other = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
+        Tabs.SelectedItem = start;
+        await RenderWait();
+        var close = CloseButton();
+        if (!close.IsVisible || !ReferenceEquals(close.Tag, start))
+            throw new InvalidOperationException("The Start tab close button did not become available.");
+        close.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        await Until(() => !Tabs.Items.Contains(start));
+        if (Tabs.Items.Count != 1 || !ReferenceEquals(Tabs.SelectedItem, other) || !ReferenceEquals(active, otherWorkspace) ||
+            EmptyState.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Closing the selected Start tab did not activate the remaining session.");
+        await CloseTab(other);
+        await RenderWait();
+        if (Tabs.Items.Count != 1 || active?.IsStart != true || Console.AutomationText().Contains("lumen>"))
+            throw new InvalidOperationException("Closing the last session did not restore a blank Start tab.");
+    }
+
     private void CheckTitleAlignment()
     {
         var tab = (FrameworkElement)Tabs.SelectedItem;
@@ -222,6 +394,23 @@ public partial class MainWindow
             await CloseTab(serialTab);
             if (!ReferenceEquals(Tabs.SelectedItem, sshTab)) throw new InvalidOperationException("Closing an inactive card changed the active session.");
             await CloseTab(sshTab);
+
+            var original = (await ProfileStore.LoadSavedAsync(temporary)).Single(profile => profile.Ssh is null);
+            var collision = serial with { Port = "COM2147483646", Serial = serial.Settings with { Baud = 57600 } };
+            await OpenProfile(collision);
+            var collisionTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
+            var collisionWorkspace = active!;
+            await CheckOriginalOnDisk();
+            bool asked = false;
+            await SaveProfile(collisionWorkspace, confirmReplace: existing =>
+            {
+                asked = existing.Id == original.Id;
+                return false;
+            });
+            await CheckOriginalOnDisk();
+            if (!asked || collisionWorkspace.SavedProfileId != Guid.Empty)
+                throw new InvalidOperationException("Ordinary save did not ask before replacing a same-name profile.");
+            await CloseTab(collisionTab);
 
             saved = [];
             await LoadSaved();
@@ -273,7 +462,7 @@ public partial class MainWindow
             var originalTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
             Guid originalId = workspace.SavedProfileId;
             await OpenProfile(serial with { Serial = serial.Settings with { Baud = 38400 } },
-                save: true, replaceNamed: true);
+                save: true, replacement: saved.Single(profile => profile.Id == originalId));
             var replacementTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
             var replacement = active!;
             if (replacement == workspace || replacement.SavedProfileId != originalId ||
@@ -295,6 +484,13 @@ public partial class MainWindow
                 catch (IOException ex) when (ex.Message.Contains("Reload saved sessions", StringComparison.Ordinal)) { return; }
                 throw new InvalidOperationException("Saving succeeded before an explicit successful reload.");
             }
+
+            async Task CheckOriginalOnDisk()
+            {
+                var persisted = (await ProfileStore.LoadSavedAsync(temporary)).Single(profile => profile.Ssh is null);
+                if (persisted.Id != original.Id || persisted.Port != original.Port || persisted.Settings != original.Settings)
+                    throw new InvalidOperationException("Opening a same-name session or declining to replace it changed the saved profile.");
+            }
         }
         finally
         {
@@ -313,6 +509,13 @@ public partial class MainWindow
             {
                 try
                 {
+                    var nameField = dialog.ProfileName;
+                    var caret = nameField.GetRectFromCharacterIndex(0);
+                    if (caret.IsEmpty || Math.Abs(caret.Top + caret.Height / 2 - nameField.ActualHeight / 2) > 1.5 ||
+                        Math.Abs(caret.Left - nameField.Padding.Left) > 4 ||
+                        nameField.CaretIndex != 0 || nameField.Tag is not null)
+                        throw new InvalidOperationException("The empty session-name caret is not centered at the start of the input.");
+                    if (!ssh) Capture(dialog.Sheet, Path.Combine(output, "new-session-caret.png"), dpi);
                     dialog.ProfileName.Text = name;
                     dialog.SaveSession.IsChecked = true;
                     if (ssh)

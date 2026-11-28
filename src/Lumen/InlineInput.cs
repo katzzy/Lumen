@@ -11,7 +11,7 @@ namespace Lumen;
 
 public partial class MainWindow
 {
-    private enum PromptMode { None, Password, Trust, Hex }
+    private enum PromptMode { None, Command, Password, Trust, Hex }
     private sealed class LineInput
     {
         public PromptMode Mode;
@@ -47,6 +47,14 @@ public partial class MainWindow
             string printable = new(input.Where(c => !char.IsControl(c)).Take(Math.Max(0, 512 - Text.Length)).ToArray());
             Text = Text.Insert(Cursor, printable);
             Cursor += printable.Length;
+        }
+
+        public byte[] TakePassword()
+        {
+            if (SecretLength == 0) throw new InvalidOperationException("Enter the SSH password.");
+            byte[] password = Encoding.UTF8.GetBytes(Secret!, 0, SecretLength);
+            Reset();
+            return password;
         }
 
         public void Backspace()
@@ -86,7 +94,10 @@ public partial class MainWindow
     private HostKeys KnownHosts => hostKeys ??= new(Path.Combine(Path.GetDirectoryName(ProfilePath())!, "ssh-hosts.json"));
 
     private static bool HasPrompt(Workspace tab) =>
-        tab.Input.Mode != PromptMode.None || (tab.Session.State == SessionState.Offline && !tab.Demo);
+        tab.Input.Mode != PromptMode.None || (tab.Session.State == SessionState.Offline && !tab.Demo && !tab.IsStart);
+
+    private static bool IsSshConnecting(Workspace tab) =>
+        tab.Profile.Ssh is not null && tab.Session.State == SessionState.Connecting;
 
     private void DrawPrompt(Workspace tab)
     {
@@ -112,7 +123,7 @@ public partial class MainWindow
             AddTab(new());
             tab = active!;
         }
-        tab.Input.Reset();
+        tab.Input.Reset(PromptMode.Command);
         tab.Input.Insert("ssh ");
         Console.Focus();
         Refresh(force: true);
@@ -134,16 +145,17 @@ public partial class MainWindow
         switch (input.Mode)
         {
             case PromptMode.Password:
-                if (input.SecretLength == 0) throw new InvalidOperationException("Enter the SSH password.");
-                byte[] password = Encoding.UTF8.GetBytes(input.Secret!, 0, input.SecretLength);
-                input.Reset();
-                await ConnectSsh(tab, password);
+                await ConnectSsh(tab, input.TakePassword());
                 return;
             case PromptMode.Trust:
                 string answer = input.Text.Trim();
                 if (!answer.Equals("yes", StringComparison.OrdinalIgnoreCase) && !answer.Equals("no", StringComparison.OrdinalIgnoreCase))
                     throw new FormatException("Type yes or no to answer the host key prompt.");
-                input.Trust?.TrySetResult(answer.Equals("yes", StringComparison.OrdinalIgnoreCase));
+                var confirmation = input.Trust;
+                input.Trust = null;
+                input.Reset();
+                DrawPrompt(tab);
+                confirmation?.TrySetResult(answer.Equals("yes", StringComparison.OrdinalIgnoreCase));
                 return;
             case PromptMode.Hex:
                 byte[] bytes = TerminalInput.ParseHex(input.Text);
@@ -167,11 +179,8 @@ public partial class MainWindow
         {
             var profile = new SessionProfile("SSH · " + endpoint.Display, Encoding: "UTF-8", Newline: "CR",
                 Reconnect: false, Ssh: endpoint);
-            if (tab.Profile.Name == "New session" && tab.Profile.Port.Length == 0 && tab.Session.Received == 0)
-            {
-                tab.Profile = profile;
-                UpdateTabHeading((System.Windows.Controls.TabItem)Tabs.SelectedItem, tab);
-            }
+            if (tab.IsStart && tab.Session.Received == 0)
+                await ApplyProfile(tab, profile with { Encoding = tab.Profile.Encoding, History = tab.Profile.History });
             else
             {
                 AddTab(profile);
@@ -179,6 +188,14 @@ public partial class MainWindow
             }
         }
         PreparePassword(tab);
+    }
+
+    private bool InsertPromptText(Workspace tab, string text)
+    {
+        if (!HasPrompt(tab)) return false;
+        tab.Input.Insert(text);
+        DrawPrompt(tab);
+        return true;
     }
 
     private void PreparePassword(Workspace tab)
@@ -221,18 +238,18 @@ public partial class MainWindow
                 tab.Input.Trust = answer;
                 tab.Input.HostKey = key;
                 if (ReferenceEquals(active, tab)) Console.Focus();
-                Refresh(force: true);
+                Refresh();
             }, DispatcherPriority.Normal, token);
             return await answer.Task.WaitAsync(token).ConfigureAwait(false);
         }
         finally
         {
-            if (!Dispatcher.HasShutdownStarted)
+            if (!answer.Task.IsCompleted && !Dispatcher.HasShutdownStarted)
                 await Dispatcher.InvokeAsync(() =>
                 {
                     if (tab.Input.Trust != answer) return;
                     tab.Input.Reset();
-                    Refresh(force: true);
+                    Refresh();
                 });
         }
     }
@@ -243,14 +260,16 @@ public partial class MainWindow
         if (key == Key.Escape || (modifiers == ModifierKeys.Control && key == Key.C))
         {
             input.Reset();
-            if (tab.Session.State == SessionState.Connecting && tab.Profile.Ssh is not null)
+            DrawPrompt(tab);
+            if (IsSshConnecting(tab))
                 await tab.Session.StopAsync();
         }
+        else if (IsSshConnecting(tab) && input.Mode == PromptMode.None) return;
         else if (key == Key.Enter) await SubmitPrompt(tab);
         else if (key == Key.Back) input.Backspace();
         else if (key is Key.Up or Key.Down)
         {
-            if (input.Mode == PromptMode.None && tab.History.Count > 0)
+            if (input.Mode is PromptMode.None or PromptMode.Command && tab.History.Count > 0)
             {
                 tab.HistoryPosition = Math.Clamp(tab.HistoryPosition + (key == Key.Up ? -1 : 1), 0, tab.History.Count);
                 input.Text = tab.HistoryPosition == tab.History.Count ? "" : tab.History[tab.HistoryPosition];

@@ -27,7 +27,10 @@ public sealed class TerminalView : FrameworkElement
         0x71d9dd, 0xe1e9f4, 0x75829a, 0xff9fa8, 0x9ee8be, 0xffdd9d, 0xa4bdff, 0xe9baf5, 0x97f0ed, 0xffffff];
     private readonly Dictionary<int, Brush> colors = new();
     private readonly Dictionary<(string, Brush, bool, bool), FormattedText> labels = new();
-    private readonly Dictionary<long, Brush?> highlights = new();
+    private sealed record RowDrawing(ReadOnlyMemory<Cell> Cells, DrawingGroup Background, DrawingGroup Text);
+    private RowDrawing?[] rowDrawings = new RowDrawing?[1];
+    private ReadOnlyMemory<Cell>[] visibleRows = new ReadOnlyMemory<Cell>[1];
+    private TranslateTransform[] rowPositions = [RowPosition(0)];
     private (long Row, int Column)? anchor, caret;
     private Session? session;
     private long offset, drawnOffset;
@@ -38,9 +41,12 @@ public sealed class TerminalView : FrameworkElement
     private (Regex Match, Brush Brush)[] rules = [];
     private byte[] hexBytes = [];
     private long hexOffset;
+    private (long Start, long End)? hexMatch;
     private (string Label, string Input, int Cursor, bool Bottom)? prompt;
     public bool Following { get; private set; } = true;
-    public bool HasSelection => anchor.HasValue && caret.HasValue;
+    public bool HasSelection => hexMatch is { } match
+        ? session?.ContainsRecentRange(match.Start, match.End) == true
+        : anchor.HasValue && caret.HasValue;
     public long Offset => offset;
     public int VisibleRows => rows;
     public long DrawnRevision { get; private set; } = -1;
@@ -60,13 +66,15 @@ public sealed class TerminalView : FrameworkElement
         hex = showHex;
         rules = (highlights ?? []).Select(rule => (new Regex(rule.Pattern,
             RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(20)),
-            (Brush)new SolidColorBrush((Color)ColorConverter.ConvertFromString(rule.Color)))).ToArray();
+            BrushFor((Color)ColorConverter.ConvertFromString(rule.Color)))).ToArray();
         anchor = caret = null;
+        hexMatch = null;
         Following = !viewOffset.HasValue;
         offset = viewOffset ?? 0;
         revision = -1;
+        Array.Clear(rowDrawings);
+        Array.Clear(visibleRows);
         Resize();
-        UpdateViewport(force: true);
     }
 
     public (long First, long Last) Bounds()
@@ -82,17 +90,21 @@ public sealed class TerminalView : FrameworkElement
             return (session.Terminal.FirstRow, Math.Max(session.Terminal.FirstRow, session.Terminal.EndRow - rows));
     }
 
-    public void UpdateViewport(bool force = false)
+    public bool UpdateViewport(bool force = false)
     {
-        if (session is null) return;
+        if (session is null) return false;
         long latest = session.Revision;
-        if (!force && latest == revision) return;
+        if (!force && latest == revision) return false;
         revision = latest;
-        if (hex) (hexOffset, hexBytes) = session.RecentBytes();
+        if (hex)
+        {
+            (hexOffset, hexBytes) = session.RecentBytes();
+            if (hexMatch is { } match && match.Start < hexOffset) hexMatch = null;
+        }
         var (first, last) = Bounds();
         offset = Following ? last : Math.Clamp(offset, first, last);
-        highlights.Clear();
         InvalidateVisual();
+        return true;
     }
 
     public void ScrollTo(long row)
@@ -111,8 +123,21 @@ public sealed class TerminalView : FrameworkElement
         ScrollTo(row - rows / 2);
     }
 
+    public bool HighlightHex(long start, int length)
+    {
+        if (!hex || session is null || length <= 0) return false;
+        UpdateViewport(force: true);
+        long end = start + length;
+        if (start < hexOffset || end > hexOffset + hexBytes.Length || !session.ContainsRecentRange(start, end)) return false;
+        hexMatch = (start, end);
+        anchor = caret = null;
+        ScrollTo(start / BytesPerRow - rows / 2);
+        return true;
+    }
+
     public void SelectVisible()
     {
+        hexMatch = null;
         anchor = (offset, 0);
         caret = (offset + rows - 1, columns - 1);
         InvalidateVisual();
@@ -120,7 +145,25 @@ public sealed class TerminalView : FrameworkElement
 
     public string SelectedText(bool visibleWhenEmpty = false)
     {
-        if (session is null || (!HasSelection && !visibleWhenEmpty)) return "";
+        if (session is null) return "";
+        if (hexMatch is { } match)
+        {
+            if (session.ContainsRecentRange(match.Start, match.End))
+            {
+                int start = (int)(match.Start - hexOffset);
+                int end = (int)(match.End - hexOffset);
+                var selected = new StringBuilder();
+                for (int i = start; i < end; i++)
+                {
+                    if (i > start) selected.Append(' ');
+                    selected.Append(hexBytes[i].ToString("X2"));
+                }
+                return selected.ToString();
+            }
+            if (!visibleWhenEmpty) return "";
+        }
+        else if (!HasSelection && !visibleWhenEmpty) return "";
+
         var (first, last) = OrderedSelection();
         if (hex)
         {
@@ -148,6 +191,7 @@ public sealed class TerminalView : FrameworkElement
 
     public void MoveSelection(Key key)
     {
+        hexMatch = null;
         anchor ??= (offset, 0);
         var end = caret ?? anchor.Value;
         end = key switch
@@ -182,13 +226,26 @@ public sealed class TerminalView : FrameworkElement
 
     private void Resize()
     {
+        int oldHexWidth = BytesPerRow;
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        if (dpi != pixelsPerDip) { pixelsPerDip = dpi; labels.Clear(); }
+        bool dpiChanged = dpi != pixelsPerDip;
+        if (dpiChanged) { pixelsPerDip = dpi; labels.Clear(); }
         cellWidth = Label("M", Foreground, false, false).WidthIncludingTrailingWhitespace;
-        columns = Math.Clamp((int)((ActualWidth - Padding * 2 - ScrollWidth) / cellWidth), 1, 400);
-        rows = Math.Clamp((int)((ActualHeight - Padding * 2) / CellHeight), 1, 150);
+        int visibleColumns = Math.Clamp((int)((ActualWidth - Padding * 2 - ScrollWidth) / cellWidth), 1, 400);
+        int newRows = Math.Clamp((int)((ActualHeight - Padding * 2) / CellHeight), 1, 150);
+        if (newRows != rows)
+        {
+            rowDrawings = new RowDrawing?[newRows];
+            visibleRows = new ReadOnlyMemory<Cell>[newRows];
+            rowPositions = Enumerable.Range(0, newRows).Select(RowPosition).ToArray();
+        }
+        else if (dpiChanged || visibleColumns != columns) Array.Clear(rowDrawings);
+        columns = visibleColumns;
+        rows = newRows;
         session?.ResizeTerminal(columns, rows);
         UpdateViewport(force: true);
+        if (hex && BytesPerRow != oldHexWidth && hexMatch is { } match)
+            ScrollTo(match.Start / BytesPerRow - rows / 2);
         ViewportChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -205,10 +262,25 @@ public sealed class TerminalView : FrameworkElement
             var selected = OrderedSelection();
             if (hex)
             {
+                if (hexMatch is { } candidate && !session.ContainsRecentRange(candidate.Start, candidate.End))
+                    hexMatch = null;
                 for (int i = 0; i < rows; i++)
                 {
                     string text = HexLine(offset + i);
-                    PaintSelection(context, selected, offset + i, i);
+                    if (hexMatch is { } match)
+                    {
+                        long rowStart = (offset + i) * BytesPerRow;
+                        long start = Math.Max(rowStart, match.Start);
+                        long end = Math.Min(rowStart + BytesPerRow, match.End);
+                        if (end > start)
+                        {
+                            int header = rowStart <= uint.MaxValue ? 10 : rowStart.ToString("X8").Length + 2;
+                            int column = header + (int)(start - rowStart) * 3;
+                            context.DrawRectangle(Selection, null, new Rect(Position(column, i),
+                                new Size(((end - start) * 3 - 1) * cellWidth, CellHeight)));
+                        }
+                    }
+                    else PaintSelection(context, selected, offset + i, i);
                     if (text.Length != 0)
                         context.DrawText(Label(text, Foreground, false, false, cache: false), Position(0, i));
                 }
@@ -219,37 +291,30 @@ public sealed class TerminalView : FrameworkElement
                 long cursorRow;
                 int cursorColumn;
                 bool cursorVisible;
-                Cell[][] visibleLines;
+                int visibleCount;
                 lock (terminal.Sync)
                 {
-                    (drawnOffset, visibleLines) = terminal.Snapshot(offset, rows);
+                    (drawnOffset, visibleCount) = terminal.ReadRows(offset, visibleRows);
                     cursorRow = terminal.ScreenRow + terminal.CursorY;
                     cursorColumn = terminal.CursorX;
                     cursorVisible = terminal.CursorVisible;
                 }
-                for (int line = 0; line < visibleLines.Length; line++)
+                for (int line = 0; line < visibleCount; line++)
                 {
                     long rowNumber = drawnOffset + line;
-                    var cells = visibleLines[line];
-                    Brush? highlight = RowHighlight(rowNumber, cells);
-                    int limit = Math.Min(columns, cells.Length);
-                    for (int i = 0; i < limit; i++)
+                    var drawing = DrawRow(rowNumber, visibleRows[line]);
+                    var position = rowPositions[line];
+                    if (drawing.Background.Children.Count > 0)
                     {
-                        var cell = cells[i];
-                        int bg = cell.Style.Inverse ? cell.Style.Foreground : cell.Style.Background;
-                        if (bg < 0 && !cell.Style.Inverse) continue;
-                        context.DrawRectangle(ColorBrush(bg, cell.Style.Inverse ? Foreground : Background), null,
-                            new Rect(Position(i, line), new Size(cellWidth + 0.25, CellHeight)));
+                        context.PushTransform(position);
+                        context.DrawDrawing(drawing.Background);
+                        context.Pop();
                     }
                     PaintSelection(context, selected, rowNumber, line);
-                    for (int i = 0; i < limit; i++)
-                    {
-                        var cell = cells[i];
-                        if (string.IsNullOrEmpty(cell.Text) || (cell.Text == " " && !cell.Style.Underline)) continue;
-                        int fg = cell.Style.Inverse ? cell.Style.Background : cell.Style.Foreground;
-                        context.DrawText(Label(cell.Text, highlight ?? ColorBrush(fg, cell.Style.Inverse ? Background : Foreground),
-                            cell.Style.Bold, cell.Style.Underline), Position(i, line));
-                    }
+                    if (drawing.Text.Children.Count == 0) continue;
+                    context.PushTransform(position);
+                    context.DrawDrawing(drawing.Text);
+                    context.Pop();
                 }
                 long visible = cursorRow - drawnOffset;
                 if (session.State == SessionState.Online && cursorVisible && visible >= 0 && visible < rows)
@@ -310,19 +375,55 @@ public sealed class TerminalView : FrameworkElement
         context.DrawRectangle(Selection, null, new Rect(Position(start, line), new Size((end - start) * cellWidth, CellHeight)));
     }
 
-    private Brush? RowHighlight(long row, Cell[] cells)
+    private RowDrawing DrawRow(long row, ReadOnlyMemory<Cell> snapshot)
+    {
+        int slot = (int)(row % rowDrawings.Length);
+        if (rowDrawings[slot] is { } cached)
+        {
+            if (cached.Cells.Equals(snapshot)) return cached;
+            // A new row can contain the same text as the previous row in this slot.
+            if (cached.Cells.Span.SequenceEqual(snapshot.Span))
+                return rowDrawings[slot] = cached with { Cells = snapshot };
+        }
+
+        var cells = snapshot.Span;
+        var background = new DrawingGroup();
+        var text = new DrawingGroup();
+        Brush? highlight = RowHighlight(cells);
+        int limit = Math.Min(columns, cells.Length);
+        using (var fill = background.Open())
+        using (var glyphs = text.Open())
+        {
+            for (int i = 0; i < limit; i++)
+            {
+                var cell = cells[i];
+                var style = cell.Style;
+                double x = i * cellWidth;
+                int bg = style.Inverse ? style.Foreground : style.Background;
+                if (bg >= 0 || style.Inverse)
+                    fill.DrawRectangle(ColorBrush(bg, style.Inverse ? Foreground : Background), null,
+                        new Rect(x, 0, cellWidth + 0.25, CellHeight));
+                if (string.IsNullOrEmpty(cell.Text) || (cell.Text == " " && !style.Underline)) continue;
+                int fg = style.Inverse ? style.Background : style.Foreground;
+                glyphs.DrawText(Label(cell.Text, highlight ?? ColorBrush(fg, style.Inverse ? Background : Foreground),
+                    style.Bold, style.Underline), new Point(x, 0));
+            }
+        }
+        background.Freeze();
+        text.Freeze();
+        return rowDrawings[slot] = new(snapshot, background, text);
+    }
+
+    private Brush? RowHighlight(ReadOnlySpan<Cell> cells)
     {
         if (rules.Length == 0 || cells.Length == 0) return null;
-        if (highlights.TryGetValue(row, out var cached)) return cached;
         string text = Terminal.Text(cells);
-        Brush? result = null;
         foreach (var (regex, brush) in rules)
         {
-            try { if (regex.IsMatch(text)) { result = brush; break; } }
+            try { if (regex.IsMatch(text)) return brush; }
             catch (RegexMatchTimeoutException) { }
         }
-        if (highlights.Count >= 256) highlights.Clear();
-        return highlights[row] = result;
+        return null;
     }
 
     private int BytesPerRow => columns >= 73 ? 16 : columns >= 42 ? 8 : 4;
@@ -347,12 +448,21 @@ public sealed class TerminalView : FrameworkElement
     }
 
     private Point Position(int column, int row) => new(Padding + column * cellWidth, Padding + row * CellHeight);
+
+    private static TranslateTransform RowPosition(int row)
+    {
+        var transform = new TranslateTransform(Padding, Padding + row * CellHeight);
+        transform.Freeze();
+        return transform;
+    }
+
     private (long Row, int Column) Hit(Point point) =>
         (drawnOffset + Math.Clamp((int)((point.Y - Padding) / CellHeight), 0, rows - 1),
          Math.Clamp((int)((point.X - Padding) / cellWidth), 0, columns - 1));
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
+        hexMatch = null;
         Focus();
         var cell = Hit(e.GetPosition(this));
         anchor = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && anchor.HasValue ? anchor : cell;
@@ -420,9 +530,11 @@ public sealed class TerminalView : FrameworkElement
         return colors[color] = BrushFor(rgb);
     }
 
-    private static Brush BrushFor(int rgb)
+    private static Brush BrushFor(int rgb) => BrushFor(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+
+    private static Brush BrushFor(Color color)
     {
-        var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+        var brush = new SolidColorBrush(color);
         brush.Freeze();
         return brush;
     }

@@ -88,6 +88,7 @@ var checks = new List<(string Name, Func<Task> Body)>
 {
     ("UTF-8 and GB18030 split decoding, supplementary CJK, wrapping", EncodingTest),
     ("VT edits, LF/CR, scrollback limit, modes and colors", Vt),
+    ("Terminal snapshots reuse unchanged rows and isolate edits", TerminalSnapshots),
     ("Terminal keys, line endings and arbitrary bytes", Input),
     ("COM enumeration, invalid configuration and missing port", Native),
     ("Connection lifecycle, pending read/write cancellation and stale sends", Lifecycle),
@@ -152,6 +153,71 @@ Task Vt()
     vt.Feed("\x1b[3;1HA\r\nB\r\nC\r\nD\r\nE\r\nF"u8);
     Expect(vt.EndRow - vt.FirstRow == 5);
     Expect(Terminal.Text(vt.At(vt.EndRow - 1)) == "F");
+
+    var charset = new Terminal(8, 2, 0, "UTF-8");
+    charset.Feed("\x1b)0q\u000eq\u000fq"u8);
+    Expect(Terminal.Text(charset.At(0)) == "q─q");
+    charset.Feed("\x1b(0q\x1b(Bq"u8);
+    Expect(Terminal.Text(charset.At(0)) == "q─q─q");
+
+    var alternate = new Terminal(8, 3, 2, "UTF-8");
+    alternate.Feed("\x1b[2;3H\x1b[31;1m\x1b[?1049h\x1b[32;22mALT\x1b[?1049lX"u8);
+    Expect(alternate.CursorX == 3 && alternate.CursorY == 1);
+    Expect(alternate.At(1)[2] is { Text: "X", Style: { Foreground: 1, Bold: true } });
+    return Task.CompletedTask;
+}
+
+Task TerminalSnapshots()
+{
+    foreach (var (columns, rows) in new[] { (100, 30), (400, 150) })
+    {
+        var terminal = new Terminal(columns, rows, rows * 2, "UTF-8");
+        var previous = new ReadOnlyMemory<Cell>[rows];
+        var current = new ReadOnlyMemory<Cell>[rows];
+        terminal.Feed("A"u8);
+        terminal.ReadRows(0, previous);
+        terminal.Feed("\rZ"u8);
+        terminal.ReadRows(0, current);
+        Expect(previous[0].Span[0].Text == "A" && current[0].Span[0].Text == "Z" && !previous[0].Equals(current[0]));
+        Expect(previous.AsSpan(1).SequenceEqual(current.AsSpan(1)));
+        current.CopyTo(previous, 0);
+        terminal.Feed("\x1b[1S"u8);
+        terminal.ReadRows(terminal.ScreenRow, current);
+        Expect(previous.AsSpan(1).SequenceEqual(current.AsSpan(0, rows - 1)));
+        terminal.ReadRows(0, current);
+        Expect(current[0].Equals(previous[0]));
+        terminal.Feed("\x1b[?1049hA\x1b[?1049l"u8);
+        terminal.ReadRows(0, current);
+        Expect(current[0].Equals(previous[0]));
+
+        byte[] page = Encoding.ASCII.GetBytes($"\x1b[{rows}S");
+        terminal.ReadRows(terminal.ScreenRow, current);
+        (long Capture, long Total) Measure(ReadOnlySpan<byte> input, bool reuse)
+        {
+            long capture = 0, total = 0;
+            for (int i = 0; i < 100; i++)
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                terminal.Feed(input);
+                long start = GC.GetAllocatedBytesForCurrentThread();
+                if (reuse) terminal.ReadRows(terminal.ScreenRow, current);
+                else terminal.Snapshot(terminal.ScreenRow, rows);
+                long after = GC.GetAllocatedBytesForCurrentThread();
+                capture += after - start;
+                total += after - before;
+            }
+            return (capture / 100, total / 100);
+        }
+        var idle = Measure([], true);
+        var one = Measure("\rZ"u8, true);
+        var scroll = Measure("\x1b[1S"u8, true);
+        var all = Measure(page, true);
+        var original = Measure([], false);
+        Expect(idle == (0, 0) && one.Capture == 0 && scroll.Capture == 0 && all.Capture == 0 &&
+            one.Total < original.Capture / 10 && scroll.Total < original.Capture / 10);
+        Console.WriteLine($"Snapshot {columns}×{rows}: old capture {original.Capture} B/frame, reused capture 0 B/frame");
+        Console.WriteLine($"Feed and capture combined: unchanged {idle.Total}, one row {one.Total}, scroll one row {scroll.Total}, scroll full screen {all.Total} B/frame");
+    }
     return Task.CompletedTask;
 }
 

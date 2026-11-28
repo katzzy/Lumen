@@ -37,8 +37,8 @@
       <RadioButton x:Name="SshType" GroupName="Transport" Content="SS_H" Style="{StaticResource ConnectionTypeCard}"
                    Margin="4,0,0,0" Checked="TypeChanged"/>
     </UniformGrid>
-    <Label Content="Session _name" Target="{Binding ElementName=ProfileName}"/>
-    <TextBox x:Name="ProfileName" Tag="Optional" AutomationProperties.Name="Session name" Margin="0,0,0,10"/>
+    <Label Content="Session _name (optional)" Target="{Binding ElementName=ProfileName}"/>
+    <TextBox x:Name="ProfileName" AutomationProperties.Name="Session name (optional)" Margin="0,0,0,10"/>
     <Grid x:Name="SerialFields">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="108"/></Grid.ColumnDefinitions>
       <StackPanel Margin="0,0,8,0">

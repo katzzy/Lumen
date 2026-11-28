@@ -14,16 +14,43 @@ public readonly record struct Cell(string? Text, CellStyle Style)
 public sealed class Terminal
 {
     private enum ParseState { Text, Escape, Csi, String, StringEscape, Charset }
-    private readonly Cell[][] history;
+    private sealed class Row(int columns, CellStyle style)
+    {
+        public Cell[] Cells { get; private set; } = Blank(columns, style);
+        private bool published;
+
+        public Cell[] Edit()
+        {
+            // Once a frame holds an array, edits must use a new backing array.
+            if (published)
+            {
+                Cells = (Cell[])Cells.Clone();
+                published = false;
+            }
+            return Cells;
+        }
+
+        public ReadOnlyMemory<Cell> Capture()
+        {
+            published = true;
+            return Cells;
+        }
+    }
+
+    private readonly Row[] history;
     private static readonly string[] PrintableAscii = Enumerable.Range(32, 95).Select(c => ((char)c).ToString()).ToArray();
     private int historyStart, historyCount;
     private long dropped;
-    private Cell[][] screen;
-    private Cell[][]? normal;
-    private int x, y, savedX, savedY, normalX, normalY, top, bottom;
-    private bool wrapPending, autoWrap = true, insertMode, originMode, graphicSet;
+    private Row[] screen;
+    private Row[]? normal;
+    private int x, y, top, bottom;
+    private bool wrapPending, autoWrap = true, insertMode, originMode;
+    private bool graphicsG0, graphicsG1, useG1, designateG1;
     private CellStyle style = new(-1, -1);
-    private CellStyle savedStyle = new(-1, -1);
+    private readonly record struct CursorState(int X, int Y, CellStyle Style, bool G0, bool G1, bool UseG1, bool WrapPending);
+    private CursorState savedCursor = new(0, 0, new(-1, -1), false, false, false, false);
+    private CursorState normalCursor;
+    private bool restoreNormalAttributes;
     private ParseState state;
     private readonly StringBuilder sequence = new();
     private Decoder decoder;
@@ -46,7 +73,7 @@ public sealed class Terminal
         Columns = columns;
         Rows = rows;
         bottom = rows - 1;
-        history = new Cell[historyLimit][];
+        history = new Row[historyLimit];
         screen = NewScreen(columns, rows);
         decoder = TerminalEncoding.Get(encoding).GetDecoder();
     }
@@ -59,11 +86,13 @@ public sealed class Terminal
             highSurrogate = '\0';
             state = ParseState.Text;
             if (normal is not null) SetMode(1049, dec: true, enabled: false);
-            style = savedStyle = new(-1, -1);
-            savedX = savedY = top = 0;
+            style = new(-1, -1);
+            savedCursor = new(0, 0, style, false, false, false, false);
+            top = 0;
             bottom = Rows - 1;
             autoWrap = CursorVisible = true;
-            ApplicationCursor = BracketedPaste = originMode = insertMode = graphicSet = wrapPending = false;
+            ApplicationCursor = BracketedPaste = originMode = insertMode = wrapPending = false;
+            graphicsG0 = graphicsG1 = useG1 = designateG1 = false;
         }
     }
 
@@ -107,10 +136,10 @@ public sealed class Terminal
             screen = ResizeScreen(screen, columns, rows, removed);
             if (normal is not null)
             {
-                int normalRemoved = Math.Min(Math.Max(0, Rows - rows), Math.Max(0, normalY - rows + 1));
+                int normalRemoved = Math.Min(Math.Max(0, Rows - rows), Math.Max(0, normalCursor.Y - rows + 1));
                 for (int i = 0; i < normalRemoved; i++) Push(normal[i]);
                 normal = ResizeScreen(normal, columns, rows, normalRemoved);
-                normalY = Math.Clamp(normalY - normalRemoved, 0, rows - 1);
+                normalCursor = normalCursor with { Y = Math.Clamp(normalCursor.Y - normalRemoved, 0, rows - 1), WrapPending = false };
             }
             Columns = columns;
             Rows = rows;
@@ -122,24 +151,38 @@ public sealed class Terminal
         }
     }
 
-    private static Cell[][] ResizeScreen(Cell[][] old, int columns, int rows, int removed)
+    private static Row[] ResizeScreen(Row[] old, int columns, int rows, int removed)
     {
         var result = NewScreen(columns, rows);
         for (int row = 0; row < Math.Min(rows, old.Length - removed); row++)
         {
-            int count = Math.Min(columns, old[row + removed].Length);
-            Array.Copy(old[row + removed], result[row], count);
-            if (count < old[row + removed].Length && old[row + removed][count].Text == Cell.Continuation)
-                result[row][count - 1] = Cell.Empty(new(-1, -1));
+            var cells = old[row + removed].Cells;
+            int count = Math.Min(columns, cells.Length);
+            Array.Copy(cells, result[row].Cells, count);
+            if (count < cells.Length && cells[count].Text == Cell.Continuation)
+                result[row].Cells[count - 1] = Cell.Empty(new(-1, -1));
         }
         return result;
     }
 
     public Cell[] At(long row)
     {
-        if (row < FirstRow || row >= EndRow) return [];
-        if (row >= ScreenRow) return screen[(int)(row - ScreenRow)];
-        return history[(historyStart + (int)(row - dropped)) % history.Length];
+        lock (Sync)
+            return row < FirstRow || row >= EndRow ? [] : (Cell[])GetRow(row).Cells.Clone();
+    }
+
+    private Row GetRow(long row) => row >= ScreenRow ? screen[(int)(row - ScreenRow)]
+        : history[(historyStart + (int)(row - dropped)) % history.Length];
+
+    public (long First, int Count) ReadRows(long start, Span<ReadOnlyMemory<Cell>> rows)
+    {
+        lock (Sync)
+        {
+            start = Math.Clamp(start, FirstRow, EndRow);
+            int count = (int)Math.Min(EndRow - start, rows.Length);
+            for (int i = 0; i < count; i++) rows[i] = GetRow(start + i).Capture();
+            return (start, count);
+        }
     }
 
     public (long First, Cell[][] Lines) Snapshot(long start, int count)
@@ -150,15 +193,13 @@ public sealed class Terminal
             var lines = new Cell[(int)Math.Min(EndRow - start, count)][];
             for (int i = 0; i < lines.Length; i++)
             {
-                long row = start + i;
-                var cells = At(row);
-                lines[i] = row < ScreenRow ? cells : (Cell[])cells.Clone();
+                lines[i] = (Cell[])GetRow(start + i).Cells.Clone();
             }
             return (start, lines);
         }
     }
 
-    public static string Text(Cell[] row, int start = 0, int end = int.MaxValue)
+    public static string Text(ReadOnlySpan<Cell> row, int start = 0, int end = int.MaxValue)
     {
         var output = new StringBuilder();
         for (int i = Math.Max(0, start); i < Math.Min(end, row.Length); i++)
@@ -174,14 +215,14 @@ public sealed class Terminal
             for (long row = Math.Max(first, FirstRow); row <= Math.Min(last, EndRow - 1); row++)
             {
                 if (output.Length != 0 || row > Math.Max(first, FirstRow)) output.AppendLine();
-                output.Append(Text(At(row), row == first ? firstColumn : 0, row == last ? lastColumn + 1 : int.MaxValue));
+                output.Append(Text(GetRow(row).Cells, row == first ? firstColumn : 0, row == last ? lastColumn + 1 : int.MaxValue));
             }
             return output.ToString();
         }
     }
 
-    private static Cell[][] NewScreen(int columns, int rows) =>
-        Enumerable.Range(0, rows).Select(_ => Blank(columns, new(-1, -1))).ToArray();
+    private static Row[] NewScreen(int columns, int rows) =>
+        Enumerable.Range(0, rows).Select(_ => new Row(columns, new(-1, -1))).ToArray();
 
     private static Cell[] Blank(int columns, CellStyle attr)
     {
@@ -190,7 +231,7 @@ public sealed class Terminal
         return row;
     }
 
-    private void Push(Cell[] row)
+    private void Push(Row row)
     {
         if (historyCount == history.Length)
         {
@@ -212,7 +253,7 @@ public sealed class Terminal
         {
             if (top == 0 && bottom == Rows - 1 && normal is null) Push(screen[top]);
             Array.Copy(screen, top + 1, screen, top, bottom - top);
-            screen[bottom] = Blank(Columns, style);
+            screen[bottom] = new Row(Columns, style);
         }
     }
 
@@ -221,7 +262,7 @@ public sealed class Terminal
         for (int i = 0; i < count; i++)
         {
             Array.Copy(screen, top, screen, top + 1, bottom - top);
-            screen[top] = Blank(Columns, style);
+            screen[top] = new Row(Columns, style);
         }
     }
 
@@ -259,6 +300,8 @@ public sealed class Terminal
                 case 9: x = Math.Min(Columns - 1, (x / 8 + 1) * 8); wrapPending = false; break;
                 case 10: case 11: case 12: LineFeed(); break;
                 case 13: x = 0; wrapPending = false; break;
+                case 14: useG1 = true; break;
+                case 15: useG1 = false; break;
             }
             return;
         }
@@ -270,7 +313,7 @@ public sealed class Terminal
                 {
                     case '[': sequence.Clear(); state = ParseState.Csi; break;
                     case ']': case 'P': case '^': case '_': state = ParseState.String; break;
-                    case '(': case ')': state = ParseState.Charset; break;
+                    case '(': case ')': designateG1 = value == ')'; state = ParseState.Charset; break;
                     case 'D': LineFeed(); break;
                     case 'E': x = 0; LineFeed(); break;
                     case 'M': if (y == top) ScrollDown(1); else y = Math.Max(0, y - 1); break;
@@ -280,7 +323,8 @@ public sealed class Terminal
                 }
                 return;
             case ParseState.Charset:
-                graphicSet = value == '0';
+                if (designateG1) graphicsG1 = value == '0';
+                else graphicsG0 = value == '0';
                 state = ParseState.Text;
                 return;
             case ParseState.Csi:
@@ -301,16 +345,17 @@ public sealed class Terminal
 
     private void Put(Rune rune)
     {
-        if (graphicSet && rune.Value is >= 0x60 and <= 0x7e)
+        if ((useG1 ? graphicsG1 : graphicsG0) && rune.Value is >= 0x60 and <= 0x7e)
             rune = new Rune("◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·"[rune.Value - 0x60]);
         int width = Width(rune);
         if (width == 0)
         {
             int previous = wrapPending ? x : x - 1;
-            if (previous >= 0 && screen[y][previous].Text == Cell.Continuation) previous--;
-            var row = screen[y];
+            var currentRow = screen[y];
+            var row = currentRow.Cells;
+            if (previous >= 0 && row[previous].Text == Cell.Continuation) previous--;
             if (previous >= 0 && row[previous].Text is { Length: < 48 } previousText)
-                row[previous] = row[previous] with { Text = previousText + rune };
+                currentRow.Edit()[previous] = row[previous] with { Text = previousText + rune };
             return;
         }
         if (width > Columns) width = 1;
@@ -319,7 +364,7 @@ public sealed class Terminal
             if (autoWrap) { x = 0; LineFeed(); }
             else if (x + width > Columns) return;
         }
-        var line = screen[y];
+        var line = screen[y].Edit();
         if (insertMode) EditCharacters(width, 'I');
         ClearRange(line, x, x + width);
         line[x] = new(rune.Value is >= 32 and <= 126 ? PrintableAscii[rune.Value - 32] : rune.ToString(), style);
@@ -349,7 +394,7 @@ public sealed class Terminal
 
     private void EditCharacters(int count, char command)
     {
-        var row = screen[y];
+        var row = screen[y].Edit();
         count = Math.Min(count, Columns - x);
         if (command == 'I')
         {
@@ -399,19 +444,19 @@ public sealed class Terminal
                     historyCount = historyStart = 0;
                 }
                 else if (values[0] == 2)
-                    for (int i = 0; i < Rows; i++) screen[i] = Blank(Columns, style);
+                    for (int i = 0; i < Rows; i++) screen[i] = new Row(Columns, style);
                 else if (values[0] == 0)
                 {
-                    ClearRange(screen[y], x, Columns);
-                    for (int i = y + 1; i < Rows; i++) screen[i] = Blank(Columns, style);
+                    ClearRange(screen[y].Edit(), x, Columns);
+                    for (int i = y + 1; i < Rows; i++) screen[i] = new Row(Columns, style);
                 }
                 else if (values[0] == 1)
                 {
-                    for (int i = 0; i < y; i++) screen[i] = Blank(Columns, style);
-                    ClearRange(screen[y], 0, x + 1);
+                    for (int i = 0; i < y; i++) screen[i] = new Row(Columns, style);
+                    ClearRange(screen[y].Edit(), 0, x + 1);
                 }
                 break;
-            case 'K': ClearRange(screen[y], values[0] == 0 ? x : 0, values[0] == 1 ? x + 1 : Columns); break;
+            case 'K': ClearRange(screen[y].Edit(), values[0] == 0 ? x : 0, values[0] == 1 ? x + 1 : Columns); break;
             case '@': EditCharacters(first, 'I'); break;
             case 'P': EditCharacters(first, 'D'); break;
             case 'X': EditCharacters(first, 'X'); break;
@@ -427,7 +472,7 @@ public sealed class Terminal
                     else
                     {
                         Array.Copy(screen, y + count, screen, y, bottom - y + 1 - count);
-                        for (int i = bottom - count + 1; i <= bottom; i++) screen[i] = Blank(Columns, style);
+                        for (int i = bottom - count + 1; i <= bottom; i++) screen[i] = new Row(Columns, style);
                     }
                     top = previous;
                 }
@@ -493,32 +538,47 @@ public sealed class Terminal
                 if (enabled && normal is null)
                 {
                     normal = screen;
-                    normalX = x; normalY = y;
+                    normalCursor = CaptureCursor();
+                    restoreNormalAttributes = mode == 1049;
                     screen = NewScreen(Columns, Rows);
                     x = y = 0;
+                    wrapPending = false;
                 }
                 else if (!enabled && normal is not null)
                 {
                     screen = normal;
                     normal = null;
-                    x = Math.Min(normalX, Columns - 1); y = Math.Min(normalY, Rows - 1);
+                    if (restoreNormalAttributes) RestoreCursor(normalCursor);
+                    else
+                    {
+                        x = Math.Min(normalCursor.X, Columns - 1);
+                        y = Math.Min(normalCursor.Y, Rows - 1);
+                        wrapPending = false;
+                    }
                 }
-                top = 0; bottom = Rows - 1; wrapPending = false;
+                top = 0; bottom = Rows - 1;
                 break;
         }
     }
 
-    private void Save() { savedX = x; savedY = y; savedStyle = style; }
-    private void Restore()
+    private CursorState CaptureCursor() => new(x, y, style, graphicsG0, graphicsG1, useG1, wrapPending);
+    private void Save() => savedCursor = CaptureCursor();
+    private void Restore() => RestoreCursor(savedCursor);
+
+    private void RestoreCursor(CursorState cursor)
     {
-        x = Math.Min(savedX, Columns - 1); y = Math.Min(savedY, Rows - 1);
-        style = savedStyle; wrapPending = false;
+        x = Math.Min(cursor.X, Columns - 1);
+        y = Math.Min(cursor.Y, Rows - 1);
+        (style, graphicsG0, graphicsG1, useG1) = (cursor.Style, cursor.G0, cursor.G1, cursor.UseG1);
+        wrapPending = autoWrap && cursor.WrapPending && x == Columns - 1;
     }
     private void Reset()
     {
         normal = null; x = y = top = 0; bottom = Rows - 1;
         style = new(-1, -1); screen = NewScreen(Columns, Rows);
+        savedCursor = new(0, 0, style, false, false, false, false);
         autoWrap = CursorVisible = true;
-        ApplicationCursor = BracketedPaste = originMode = insertMode = graphicSet = wrapPending = false;
+        ApplicationCursor = BracketedPaste = originMode = insertMode = wrapPending = false;
+        graphicsG0 = graphicsG1 = useG1 = designateG1 = false;
     }
 }

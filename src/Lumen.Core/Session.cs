@@ -28,8 +28,17 @@ public sealed class Session : IAsyncDisposable
     public long Revision => Interlocked.Read(ref revision);
     public long ConnectionGeneration => Interlocked.Read(ref connectionGeneration);
     public long Received => Interlocked.Read(ref received);
-    public bool Locked { get => Volatile.Read(ref locked) != 0; set => Volatile.Write(ref locked, value ? 1 : 0); }
+    public bool Locked
+    {
+        get => Volatile.Read(ref locked) != 0;
+        set
+        {
+            int next = value ? 1 : 0;
+            if (Interlocked.Exchange(ref locked, next) != next) Changed?.Invoke();
+        }
+    }
     public string? LogError => Volatile.Read(ref active)?.LogError;
+    public event Action? Changed;
 
     public Session(string encoding, int history, TimeSpan[]? delays = null)
     {
@@ -159,7 +168,11 @@ public sealed class Session : IAsyncDisposable
                 previous = size;
             }
         }
-        catch (Exception ex) when (!link.Token.IsCancellationRequested) { link.LogError = "Terminal resize failed: " + ex.Message; }
+        catch (Exception ex) when (!link.Token.IsCancellationRequested)
+        {
+            link.LogError = "Terminal resize failed: " + ex.Message;
+            Changed?.Invoke();
+        }
         catch (Exception) when (link.Token.IsCancellationRequested) { }
     }
 
@@ -199,7 +212,7 @@ public sealed class Session : IAsyncDisposable
                             ObserveTerminal(link, copy);
                 }
             }
-            Interlocked.Increment(ref revision);
+            PublishRevision();
         }
     }
 
@@ -226,7 +239,7 @@ public sealed class Session : IAsyncDisposable
                 {
                     link.Token.ThrowIfCancellationRequested();
                     link.LogError = "Terminal reply: " + ex.Message;
-                    Interlocked.Increment(ref revision);
+                    PublishRevision();
                 }
                 finally { link.WireWriter.Release(); }
             }
@@ -247,6 +260,12 @@ public sealed class Session : IAsyncDisposable
             }
             return (received - recentBytes, result);
         }
+    }
+
+    public bool ContainsRecentRange(long start, long end)
+    {
+        lock (recentLock)
+            return start < end && start >= received - recentBytes && end <= received;
     }
 
     public Task SendAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) =>
@@ -327,6 +346,7 @@ public sealed class Session : IAsyncDisposable
     {
         var link = Volatile.Read(ref active) ?? throw new IOException("Connect a session first.");
         await Task.Run(() => link.SetLogAsync(path, raw), link.Token).ConfigureAwait(false);
+        Changed?.Invoke();
     }
 
     private async Task WithWriterAsync(Func<Link, CancellationToken, Task> action, CancellationToken token,
@@ -374,7 +394,7 @@ public sealed class Session : IAsyncDisposable
                         foreach (var trailing in wire.DrainBuffered())
                             ObserveTerminal(link, trailing);
                 }
-                Interlocked.Increment(ref revision);
+                PublishRevision();
             }
         }, token, background: true);
 
@@ -382,7 +402,13 @@ public sealed class Session : IAsyncDisposable
     {
         detail = message;
         state = next;
+        PublishRevision();
+    }
+
+    private void PublishRevision()
+    {
         Interlocked.Increment(ref revision);
+        Changed?.Invoke();
     }
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
