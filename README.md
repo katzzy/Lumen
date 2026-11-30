@@ -1,4 +1,4 @@
-# Lumen 2.2.6
+# Lumen 2.2.7
 
 原生 Windows x64 串口与 SSH 终端，基于 C#、.NET 10 和 WPF。每个标签页有独立的连接、终端、历史和配置。
 
@@ -8,15 +8,17 @@
 
 ## 连接与终端
 
-点击标题栏的 **+** 或按 Ctrl+T，新建串口或 SSH 会话。勾选 **Save for later** 可保存当前配置。之后从标题栏的 **Saved** 选择会话即可打开。已打开的同一配置会切换到现有标签。每个会话是一张独立的标题栏标签卡，可用 **×** 或 Ctrl+W 关闭。
+点击标题栏的 **+** 或按 Ctrl+T，新建串口或 SSH 会话。左上角的 Lumen 图标可返回 Start。勾选 **Save for later** 可保存当前配置，之后可通过 Start 页的 **Saved sessions** 或会话菜单里的 **Saved sessions** 打开。标题栏只显示已打开的会话，金色下划线标出当前会话。用 Ctrl+Tab 切换，用 **×** 或 Ctrl+W 关闭。
+
+新建串口会话时可在连接前设置 COM 口、波特率、数据位、校验、停止位、流控、DTR/RTS、自动重连、编码和发送换行。已开的会话可通过 **Session settings** 修改配置。
 
 1. 右键会话标签可连接、断开、保存或打开 **Session settings**。串口设置支持 COM 口、波特率、数据位、奇偶校验、停止位、流控、DTR/RTS、编码和发送换行。右上角的 **…** 会话菜单提供在线波特率、DSR、DTR/RTS 和 250 ms Break。
 2. 在空页面或 **…** 菜单中可打开内存演示。**Disconnect** 停止连接及其重试。开启自动重连后，连接失败会按 1、2、4、8、15、30 秒退避，稳定在线 10 秒后重置。
 3. 单击终端直接输入。终端按 VT 语义处理入站 CR 和 LF，Enter 按会话配置发送。支持 UTF-8、GB18030、常用 VT 光标控制、颜色、滚动区域和备用屏幕。使用 **… → Show hex view** 查看最近约 96 KiB 原始接收数据。发送任意字节时选择 **… → Send hex bytes in terminal**，输入 `00 FF 1A 0D` 后按 Enter 发送或 Esc 退出。
 4. 按 Ctrl+F 或选择 **… → Find in terminal**，在终端右上角搜索历史。文本搜索忽略大小写，Hex 视图接受十六进制字节序列。鼠标拖动或 Shift+方向键选取。Ctrl+Shift+C 复制，Ctrl+Shift+V 或 Shift+Insert 粘贴。使用 Shift+Page Up/Down 浏览。Ctrl+T 新建标签，Ctrl+Tab 切换标签。
-5. **Saved** 也可保存当前配置并从 JSON 导入、导出。导入时同名配置由导入项替换。
+5. **Saved sessions** 也可保存当前配置并从 JSON 导入、导出。导入时同名配置由导入项替换。
 
-保存配置时会合并其他 Lumen 实例已经写入的更改。若配置读取失败，先按错误提示中的路径备份并修复文件，再选择 **Saved → Reload saved sessions** 恢复保存。
+保存配置时会合并其他 Lumen 实例已经写入的更改。若配置读取失败，先按错误提示中的路径备份并修复文件，再选择 **Saved sessions → Reload saved sessions** 恢复保存。
 
 ## SSH
 

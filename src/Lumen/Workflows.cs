@@ -13,30 +13,52 @@ public partial class MainWindow
 {
     private void ToolsClick(object sender, RoutedEventArgs e)
     {
-        if (active is not { } tab) return;
+        if (active is { } tab) OpenMenu(ToolsButton, SessionToolsMenu(tab));
+    }
+
+    private ContextMenu SessionToolsMenu(Workspace tab)
+    {
+        if (tab.IsStart)
+            return Menu(
+                ("Open SSH in terminal", () => { BeginSshShell(); return Task.CompletedTask; }),
+                ("Session settings…", () => EditSessionSettings(tab)),
+                ("Refresh COM ports", RefreshPorts));
+
+        bool offline = tab.Session.State == SessionState.Offline;
+        bool online = tab.Session.State == SessionState.Online;
+        bool canSend = online && !tab.Session.Locked;
+        bool serial = tab.Profile.Ssh is null && !tab.Demo;
         var choices = new List<(string, Func<Task>)>
         {
-            (tab.Session.State == SessionState.Offline ? "Connect" : "Disconnect", () => ConnectFromMenu(tab)),
-            ("Session settings…", () => EditSessionSettings(tab)),
+            (offline ? "Connect" : "Disconnect", () => ConnectFromMenu(tab))
+        };
+        if (offline) choices.Add(("Session settings…", () => EditSessionSettings(tab)));
+        choices.AddRange([
             ("Find in terminal", () => { OpenFind(); return Task.CompletedTask; }),
             (tab.Hex ? "Show terminal text" : "Show hex view", () => { ToggleHex(tab); return Task.CompletedTask; }),
             (tab.Session.Locked ? "Unlock session" : "Lock session", () => { ToggleLock(tab); return Task.CompletedTask; }),
             ("-", () => Task.CompletedTask),
             ("Open SSH in terminal", () => { BeginSshShell(); return Task.CompletedTask; }),
-            ("Open memory demo", OpenDemo),
-            ("Send hex bytes in terminal", () => { BeginHex(); return Task.CompletedTask; }),
-            ("-", () => Task.CompletedTask)
-        };
-        if (tab.Profile.Ssh is null)
-            choices.AddRange([
-                ("Refresh COM ports", RefreshPorts),
+            ("Open memory demo", OpenDemo)
+        ]);
+        if (canSend) choices.Add(("Send hex bytes in terminal", () => { BeginHex(); return Task.CompletedTask; }));
+        if (serial)
+        {
+            choices.Add(("-", () => Task.CompletedTask));
+            choices.Add(("Refresh COM ports", RefreshPorts));
+            if (online) choices.AddRange([
                 ("Change live baud rate…", () => ChangeBaud(tab)),
                 ("DTR / RTS / DSR…", () => Lines(tab)),
-                ("Send 250 ms Break", () => SerialAction(tab, (serial, token) => serial.BreakAsync(TimeSpan.FromMilliseconds(250), token))),
-                ("-", () => Task.CompletedTask)
+                ("Send 250 ms Break", () => SerialAction(tab, (port, token) => port.BreakAsync(TimeSpan.FromMilliseconds(250), token)))
             ]);
-        else choices.Add(("Forget saved SSH host key…", () => ForgetSshHost(tab)));
-        foreach (var quick in tab.Profile.Commands ?? [])
+        }
+        else if (offline && tab.Profile.Ssh is not null)
+        {
+            choices.Add(("-", () => Task.CompletedTask));
+            choices.Add(("Forget saved SSH host key…", () => ForgetSshHost(tab)));
+        }
+        choices.Add(("-", () => Task.CompletedTask));
+        foreach (var quick in canSend ? tab.Profile.Commands ?? [] : [])
         {
             string name = quick.Name.Replace("_", "__");
             choices.Add((name, async () =>
@@ -49,21 +71,29 @@ public partial class MainWindow
         }
         choices.AddRange([
             ("Edit quick commands…", () => EditCommands(tab)),
-            ("Edit highlight rules…", () => EditHighlights(tab)),
-            ("Run script / Expect…", () => RunScript(tab)),
-            ("Cancel script", () => { tab.Script?.Cancel(); return Task.CompletedTask; }),
+            ("Edit highlight rules…", () => EditHighlights(tab))
+        ]);
+        if (canSend && tab.Script is null && tab.Transfer is null)
+            choices.Add(("Run script / Expect…", () => RunScript(tab)));
+        if (tab.Script is not null)
+            choices.Add(("Cancel script", () => { tab.Script?.Cancel(); return Task.CompletedTask; }));
+        if (online) choices.AddRange([
             ("-", () => Task.CompletedTask),
             ("Start text log…", () => StartLog(tab, false)),
             ("Start raw log…", () => StartLog(tab, true)),
             ("Stop logging", () => StopLog(tab))
         ]);
-        if (tab.Profile.Ssh is null && !tab.Demo)
+        if (serial && canSend && tab.Transfer is null && tab.Script is null)
             choices.AddRange([
                 ("-", () => Task.CompletedTask),
                 ("Send file…", () => TransferFile(tab, true)),
                 ("Receive file…", () => TransferFile(tab, false))
             ]);
-        OpenMenu(ToolsButton, Menu(choices.ToArray()));
+        var menu = Menu(choices.ToArray());
+        var savedEntry = new MenuItem { Header = "Saved sessions…", Style = (Style)FindResource("SessionMenuItem") };
+        savedEntry.Click += (_, _) => OpenMenu(ToolsButton, SavedSessionsMenu(tab));
+        menu.Items.Insert(0, savedEntry);
+        return menu;
     }
 
     private static Task SerialAction(Workspace tab, Func<WindowsSerial, CancellationToken, Task> action) =>
@@ -243,8 +273,7 @@ public partial class MainWindow
     private Task<bool> ConfirmOverwrite(string path, CancellationToken token) => Dispatcher.InvokeAsync(() =>
     {
         token.ThrowIfCancellationRequested();
-        return MessageBox.Show(this, $"Replace the existing file?\n\n{path}", "Receive file",
-            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+        return Form.Confirm(this, "Replace file", $"Replace the existing file?\n\n{path}", "Replace") == Confirmation.Accept;
     }, cancellationToken: token, priority: System.Windows.Threading.DispatcherPriority.Normal).Task;
 
     private void CancelTransferClick(object sender, RoutedEventArgs e) => active?.Transfer?.Cancel();
@@ -265,11 +294,10 @@ public partial class MainWindow
             SessionProfile? replacement = null;
             if (save && saved.FirstOrDefault(existing => SameName(existing.Name, profile.Name)) is { } named)
             {
-                var reply = MessageBox.Show(this,
-                    $"Replace the saved session “{profile.Name}”? Choose No to open without saving.",
-                    "Save session", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.No);
-                if (reply == MessageBoxResult.Cancel) return;
-                save = reply == MessageBoxResult.Yes;
+                var reply = Form.Confirm(this, "Replace saved session",
+                    $"A saved session named “{profile.Name}” already exists.", "Replace", "Open only");
+                if (reply == Confirmation.Cancel) return;
+                save = reply == Confirmation.Accept;
                 if (save) replacement = named;
             }
             await OpenProfile(profile, save, replacement);
@@ -397,9 +425,8 @@ public partial class MainWindow
             catch (ProfileNameConflict conflict)
             {
                 var existing = conflict.Existing;
-                bool accepted = confirmReplace?.Invoke(existing) ?? (MessageBox.Show(this,
-                    $"Replace the saved session “{existing.Name}”?", "Save session",
-                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
+                bool accepted = confirmReplace?.Invoke(existing) ?? (Form.Confirm(this, "Replace saved session",
+                    $"Replace the saved session “{existing.Name}”?", "Replace") == Confirmation.Accept);
                 if (!accepted) return;
                 confirmed = JsonSerializer.Serialize(existing);
             }

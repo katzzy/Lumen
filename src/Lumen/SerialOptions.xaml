@@ -1,0 +1,44 @@
+<UserControl x:Class="Lumen.SerialOptions" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StackPanel>
+    <TextBlock Text="Serial line" FontWeight="SemiBold" Margin="0,0,0,8"/>
+    <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="10"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <StackPanel>
+        <Label Content="_Data bits" Target="{Binding ElementName=DataBits}"/>
+        <ComboBox x:Name="DataBits" AutomationProperties.Name="Data bits"/>
+      </StackPanel>
+      <StackPanel Grid.Column="2">
+        <Label Content="Parit_y" Target="{Binding ElementName=ParityChoice}"/>
+        <ComboBox x:Name="ParityChoice" AutomationProperties.Name="Parity"/>
+      </StackPanel>
+      <StackPanel Grid.Row="2">
+        <Label Content="Stop _bits" Target="{Binding ElementName=Stop}"/>
+        <ComboBox x:Name="Stop" AutomationProperties.Name="Stop bits" SelectedValuePath="Value"/>
+      </StackPanel>
+      <StackPanel Grid.Row="2" Grid.Column="2">
+        <Label Content="_Flow control" Target="{Binding ElementName=Flow}"/>
+        <ComboBox x:Name="Flow" AutomationProperties.Name="Flow control" SelectedValuePath="Value" SelectionChanged="FlowChanged"/>
+      </StackPanel>
+    </Grid>
+    <WrapPanel Margin="0,10,0,0">
+      <CheckBox x:Name="Dtr" Content="Assert DTR" ToolTipService.ShowOnDisabled="True"/>
+      <CheckBox x:Name="Rts" Content="Assert RTS" ToolTipService.ShowOnDisabled="True"/>
+      <CheckBox x:Name="Reconnect" Content="Reconnect automatically"/>
+    </WrapPanel>
+    <TextBlock Text="Terminal" FontWeight="SemiBold" Margin="0,16,0,8"/>
+    <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel>
+        <Label Content="_Encoding" Target="{Binding ElementName=EncodingChoice}"/>
+        <ComboBox x:Name="EncodingChoice" AutomationProperties.Name="Encoding"/>
+      </StackPanel>
+      <StackPanel Grid.Column="2">
+        <Label Content="Send new_line" Target="{Binding ElementName=Newline}"/>
+        <ComboBox x:Name="Newline" AutomationProperties.Name="Send newline"/>
+      </StackPanel>
+    </Grid>
+  </StackPanel>
+</UserControl>

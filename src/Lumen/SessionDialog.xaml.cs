@@ -15,6 +15,7 @@ internal partial class SessionDialog : Window
     {
         InitializeComponent();
         Owner = owner;
+        MaxHeight = Math.Min(SystemParameters.WorkArea.Height - 40, 760);
         AvailablePorts.ItemsSource = ports.Append(OtherPort).ToArray();
         AvailablePorts.SelectedIndex = 0;
         Loaded += (_, _) => ProfileName.Focus();
@@ -57,9 +58,8 @@ internal partial class SessionDialog : Window
                 if (!port.StartsWith("COM", StringComparison.Ordinal) || !int.TryParse(port.AsSpan(3),
                     NumberStyles.None, CultureInfo.InvariantCulture, out int portNumber) || portNumber < 1)
                     throw new FormatException("Enter a COM port such as COM3.");
-                if (!int.TryParse(Baud.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int rate))
-                    throw new FormatException("Enter a valid baud rate.");
-                Profile = new(name.Length > 0 ? name : $"COM{portNumber} · {rate}", $"COM{portNumber}", new SerialSettings(rate));
+                int rate = SerialOptions.ParseBaud(Baud.Text);
+                Profile = LineOptions.ApplyTo(new(name.Length > 0 ? name : $"COM{portNumber} · {rate}", $"COM{portNumber}"), rate);
             }
 
             Profile.Validate();

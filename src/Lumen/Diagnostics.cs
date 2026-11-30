@@ -2,6 +2,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -31,7 +35,30 @@ public partial class MainWindow
                 await CheckStartTab();
                 if (Icon is not BitmapFrame { PixelWidth: > 0 })
                     throw new InvalidOperationException("The Lumen window icon did not load.");
+                if (AppMark.Source is not DrawingImage { Drawing: DrawingGroup } mark)
+                    throw new InvalidOperationException("The in-window Lumen mark should use vector geometry.");
+                CheckActionPair(StartNewButton, StartSavedButton);
+                var iconPreview = new DrawingVisual();
+                var iconSize = new Size(AppMark.ActualWidth, AppMark.ActualHeight);
+                using (var drawing = iconPreview.RenderOpen()) drawing.DrawImage(mark, new Rect(iconSize));
+                Capture(iconPreview, iconSize, Path.Combine(output, "app-mark-200-percent.png"), 192);
                 Capture(Path.Combine(output, "empty.png"), dpi.PixelsPerInchX);
+                NewButton.Focus();
+                await RenderWait();
+                CheckCaptionButton(NewButton, 30);
+                Capture(Path.Combine(output, "start-focus.png"), dpi.PixelsPerInchX);
+                var tip = new ToolTip { PlacementTarget = NewButton, Content = NewButton.ToolTip, IsOpen = true };
+                try
+                {
+                    await Until(() => tip.IsVisible && tip.ActualWidth > 0);
+                    CheckCorners(tip.Template.FindName("TipSurface", tip) as Border, "ControlCorners");
+                    Capture(tip, Path.Combine(output, "new-session-tooltip.png"), dpi.PixelsPerInchX);
+                }
+                finally { tip.IsOpen = false; }
+                MaximizeButton.Focus();
+                await RenderWait();
+                Capture(Path.Combine(output, "caption-focus.png"), dpi.PixelsPerInchX);
+                CheckDialogTheme(output, dpi.PixelsPerInchX);
                 var setup = active!;
                 await ApplyProfile(setup, setup.Profile with { Encoding = "GB18030", History = 1234 });
                 var configuredSession = setup.Session;
@@ -124,12 +151,53 @@ public partial class MainWindow
                 await Until(() => contains("Link established") && Console.DrawnRevision == tab.Session.Revision);
                 CheckTitleAlignment();
                 Capture(Path.Combine(output, "dark.png"), dpi.PixelsPerInchX);
+                var tools = SessionToolsMenu(tab);
+                if (tools.Items[0] is not MenuItem { Header: "Saved sessions…" } savedItem ||
+                    tools.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Refresh COM ports")))
+                    throw new InvalidOperationException("Saved sessions is missing from the active session menu.");
+                OpenMenu(ToolsButton, tools);
+                await RenderWait();
+                CheckCorners(tools.Template.FindName("MenuSurface", tools) as Border, "PopupCorners");
+                CheckCorners(savedItem.Template.FindName("row", savedItem) as Border, "DetailCorners");
+                CheckLabelAlignment(savedItem, "MenuLabel");
+                Capture(tools, Path.Combine(output, "session-tools.png"), dpi.PixelsPerInchX);
+                var invoke = (IInvokeProvider)new MenuItemAutomationPeer(savedItem).GetPattern(PatternInterface.Invoke);
+                invoke.Invoke();
+                await Until(() => !tools.IsOpen && openMenu is { IsOpen: true });
+                if (openMenu!.PlacementTarget != ToolsButton ||
+                    !openMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Reload saved sessions")))
+                    throw new InvalidOperationException("The session menu did not open Saved sessions.");
+                openMenu.IsOpen = false;
                 Width = 450;
                 Height = 530;
                 await RenderWait();
                 CheckTitleAlignment();
+                var narrowTitle = (TextBlock)demoTab.Template.FindName("title", demoTab);
+                var titleMeasure = new TextBlock
+                {
+                    Text = narrowTitle.Text, FontFamily = narrowTitle.FontFamily, FontSize = narrowTitle.FontSize,
+                    FontStyle = narrowTitle.FontStyle, FontWeight = narrowTitle.FontWeight, FontStretch = narrowTitle.FontStretch
+                };
+                TextOptions.SetTextFormattingMode(titleMeasure, TextOptions.GetTextFormattingMode(narrowTitle));
+                titleMeasure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                 Capture(Path.Combine(output, "narrow.png"), dpi.PixelsPerInchX);
+                if (narrowTitle.ActualWidth + 1 < titleMeasure.DesiredSize.Width)
+                    throw new InvalidOperationException($"The selected tab title had {narrowTitle.ActualWidth:F1} of " +
+                        $"{titleMeasure.DesiredSize.Width:F1} needed pixels at 450 pixels. Tab limit: {demoTab.MaxWidth:F1}.");
                 Capture(Path.Combine(output, "narrow-150-percent-surface.png"), 144);
+                var extraTabs = new List<TabItem>();
+                for (int i = 0; i < 3; i++)
+                {
+                    AddTab(new($"Long session name for the narrow title bar {i + 1}"), demo: true);
+                    extraTabs.Add((TabItem)Tabs.SelectedItem);
+                }
+                await RenderWait();
+                CheckTitleAlignment();
+                if (Tabs.Template.FindName("TabScroll", Tabs) is not ScrollViewer { ScrollableWidth: > 0, HorizontalOffset: > 0 })
+                    throw new InvalidOperationException("The overflowing strip did not scroll to the selected tab.");
+                Capture(Path.Combine(output, "narrow-many-tabs.png"), dpi.PixelsPerInchX);
+                Tabs.SelectedItem = demoTab;
+                foreach (var extra in extraTabs) await CloseTab(extra);
                 Width = 820;
                 Height = 550;
                 await RenderWait();
@@ -165,6 +233,13 @@ public partial class MainWindow
                 await tab.Session.SendAsync(tab.Session.Encoding.GetBytes(scrollText));
                 await Until(() => contains("review-scroll-tail") && Console.DrawnRevision == tab.Session.Revision &&
                     Counters.Text == $"RX {tab.Session.Received:N0} B");
+                await RenderWait();
+                if (Scroll.Template.FindName("PART_Track", Scroll) is not Track { Thumb.ActualHeight: > 0 })
+                    throw new InvalidOperationException("The themed scroll bar did not lay out its thumb.");
+                long tail = Console.Offset;
+                ScrollBar.PageUpCommand.Execute(null, Scroll);
+                if (Console.Offset >= tail)
+                    throw new InvalidOperationException("The themed scroll bar did not page through scrollback.");
                 Console.ScrollTo(scrollHead);
                 await RenderWait();
                 if (!Console.AutomationText().Contains("review-scroll-head"))
@@ -190,6 +265,19 @@ public partial class MainWindow
                 await Find(false);
                 if (!Console.SelectedText().Contains("Link")) throw new InvalidOperationException("Search selection missing.");
                 SearchPanel.Visibility = Visibility.Collapsed;
+                using (var transfer = new CancellationTokenSource())
+                {
+                    tab.Transfer = transfer;
+                    tab.Progress = new(4096, 8192, 0);
+                    Refresh();
+                    await RenderWait();
+                    if (!TransferBar.IsVisible || TransferProgressBar.Value != 4096)
+                        throw new InvalidOperationException("The transfer bar did not show its active progress.");
+                    Capture(Path.Combine(output, "transfer.png"), dpi.PixelsPerInchX);
+                    tab.Transfer = null;
+                    tab.Progress = null;
+                    Refresh();
+                }
                 ComposeTerminalText("smoke");
                 await Until(() => contains("smoke"));
                 BeginHex();
@@ -221,7 +309,7 @@ public partial class MainWindow
                 await Until(() => tab.Session.State == SessionState.Offline);
                 if (tab.Session.State != SessionState.Offline || tabs != 2) throw new InvalidOperationException("Tab lifecycle failed.");
                 File.WriteAllText(Path.Combine(output, "smoke.json"), JsonSerializer.Serialize(new
-                { Passed = true, ActualDpi = dpi.PixelsPerInchX, Checks = "window icon and chrome, Start tab, new-session dialogs, same-name save confirmation and recovery, temporary demo menus, SSH password reset and hidden input across tabs, GB18030 SSH loopback, host-key confirmation, cross-row Hex matching, resize and expiry, scrollback and cache isolation across tabs, RX status, ANSI, CJK, search and terminal controls" }));
+                { Passed = true, ActualDpi = dpi.PixelsPerInchX, Checks = "session strip and Start, narrow title bar, Saved sessions, shared dialog styles, serial settings before opening, frame and flow validation, compact serial dialogs, low-height scrolling and fixed actions, same-name save and recovery, SSH password and host-key prompts, GB18030 loopback, Hex matching and expiry, search and transfer progress" }));
             }
             else
             {
@@ -330,52 +418,158 @@ public partial class MainWindow
 
     private async Task CheckStartTab()
     {
-        var start = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
+        var start = (TabItem)Tabs.SelectedItem;
         var startWorkspace = active!;
-        System.Windows.Controls.Button CloseButton() =>
-            (System.Windows.Controls.Button)start.Template.FindName("closeTab", start);
-        if (!startWorkspace.IsStart || EmptyState.Visibility != Visibility.Visible ||
-            Console.AutomationText().Contains("lumen>") || CloseButton().Visibility != Visibility.Collapsed)
-            throw new InvalidOperationException($"The only Start tab should show the welcome page without a prompt or close button. " +
-                $"Start={startWorkspace.IsStart}, welcome={EmptyState.Visibility}, prompt={HasPrompt(startWorkspace)}, close={CloseButton().Visibility}.");
-        await CloseTab(start);
-        if (!ReferenceEquals(Tabs.SelectedItem, start))
-            throw new InvalidOperationException("The only Start tab was replaced.");
+        if (!startWorkspace.IsStart || EmptyState.Visibility != Visibility.Visible || !StartSavedButton.IsVisible || StatusBar.IsVisible ||
+            Console.AutomationText().Contains("lumen>") || start.Visibility != Visibility.Collapsed || VisibleSessionTabs().Any())
+            throw new InvalidOperationException("Start should show its landing page with an empty session strip.");
 
-        var otherWorkspace = AddTab(new("Start tab test"), demo: true);
-        var other = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
-        Tabs.SelectedItem = start;
+        AddTab(new("First session"), demo: true);
+        var first = (TabItem)Tabs.SelectedItem;
+        AddTab(new("Second session"), demo: true);
+        var second = (TabItem)Tabs.SelectedItem;
+        HomeButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await RenderWait();
-        var close = CloseButton();
-        if (!close.IsVisible || !ReferenceEquals(close.Tag, start))
-            throw new InvalidOperationException("The Start tab close button did not become available.");
-        close.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-        await Until(() => !Tabs.Items.Contains(start));
-        if (Tabs.Items.Count != 1 || !ReferenceEquals(Tabs.SelectedItem, other) || !ReferenceEquals(active, otherWorkspace) ||
-            EmptyState.Visibility != Visibility.Collapsed)
-            throw new InvalidOperationException("Closing the selected Start tab did not activate the remaining session.");
-        await CloseTab(other);
+        if (!ReferenceEquals(Tabs.SelectedItem, start) || !EmptyState.IsVisible || VisibleSessionTabs().Count() != 2)
+            throw new InvalidOperationException("The app icon did not return to Start with both sessions open.");
+        CheckSelectionLine(first, selected: false);
+        CheckSelectionLine(second, selected: false);
+        SelectNextSession();
+        if (!ReferenceEquals(Tabs.SelectedItem, first)) throw new InvalidOperationException("Session cycling did not leave Start.");
+        SelectNextSession();
+        if (!ReferenceEquals(Tabs.SelectedItem, second)) throw new InvalidOperationException("Session cycling did not select the second session.");
+        SelectNextSession();
+        if (!ReferenceEquals(Tabs.SelectedItem, first)) throw new InvalidOperationException("Session cycling included the hidden Start page.");
+        CheckSelectionLine(first, selected: true);
+        CheckSelectionLine(second, selected: false);
+        await CloseTab(first);
+        if (!ReferenceEquals(Tabs.SelectedItem, second) || EmptyState.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Closing the selected session did not activate the next session.");
+        await CloseTab(second);
         await RenderWait();
-        if (Tabs.Items.Count != 1 || active?.IsStart != true || Console.AutomationText().Contains("lumen>"))
-            throw new InvalidOperationException("Closing the last session did not restore a blank Start tab.");
+        if (VisibleSessionTabs().Any() || active?.IsStart != true || !EmptyState.IsVisible || Console.AutomationText().Contains("lumen>"))
+            throw new InvalidOperationException("Closing the last session did not restore Start.");
     }
 
     private void CheckTitleAlignment()
     {
-        var tab = (FrameworkElement)Tabs.SelectedItem;
-        FrameworkElement[] controls = [tab, NewButton, ProfilesButton, ToolsButton, MaximizeButton];
+        var tab = (TabItem)Tabs.SelectedItem;
+        CheckSelectionLine(tab, selected: true);
+        CheckLabelAlignment(tab, "title");
+        FrameworkElement[] controls = [AppMark, tab, NewButton, ToolsButton, MaximizeButton];
         foreach (var control in controls)
         {
             var center = control.TranslatePoint(new Point(control.ActualWidth / 2, control.ActualHeight / 2), TitleBar);
             if (Math.Abs(center.Y - TitleBar.ActualHeight / 2) > 1.5)
                 throw new InvalidOperationException($"Title bar alignment drifted: {control.Name} at {center.Y:F1}.");
         }
+        double newButtonRight = NewButton.TranslatePoint(new Point(NewButton.ActualWidth, 0), TitleBar).X;
+        if (newButtonRight > ToolsButton.TranslatePoint(new Point(0, 0), TitleBar).X)
+            throw new InvalidOperationException("The new-session and menu buttons overlap.");
+        foreach (var button in CaptionControls.Children.OfType<Button>())
+            CheckCaptionButton(button, TitleBar.ActualHeight);
+        CheckCaptionButton(ToolsButton, 30);
+        CheckCaptionButton(NewButton, 30);
+    }
+
+    private static void CheckSelectionLine(TabItem tab, bool selected)
+    {
+        if (tab.Template.FindName("TabSurface", tab) is not Border { Background: SolidColorBrush { Color.A: 0 } } ||
+            tab.Template.FindName("SelectionLine", tab) is not Border { Height: 2 } line ||
+            line.Visibility != (selected ? Visibility.Visible : Visibility.Hidden))
+            throw new InvalidOperationException("Session selection should use only a two-pixel underline.");
+    }
+
+    private static void CheckActionPair(Button first, Button second)
+    {
+        if (Math.Abs(first.ActualWidth - second.ActualWidth) > 1 || Math.Abs(first.ActualHeight - second.ActualHeight) > 1)
+            throw new InvalidOperationException("Paired actions should have equal dimensions.");
+        CheckLabelAlignment(first, "ButtonLabel", centerHorizontally: true);
+        CheckLabelAlignment(second, "ButtonLabel", centerHorizontally: true);
+    }
+
+    private static void CheckLabelAlignment(Control control, string part, bool centerHorizontally = false)
+    {
+        var label = (FrameworkElement)control.Template.FindName(part, control);
+        var center = label.TranslatePoint(new Point(label.ActualWidth / 2, label.ActualHeight / 2), control);
+        if (Math.Abs(center.Y - control.ActualHeight / 2) > 1.5 ||
+            (centerHorizontally && Math.Abs(center.X - control.ActualWidth / 2) > 1.5))
+            throw new InvalidOperationException($"Label alignment drifted for '{control.Name}'.");
+    }
+
+    private static void CheckCaptionButton(Button button, double hitHeight)
+    {
+        if (button.Template.FindName("CaptionSurface", button) is not Border surface ||
+            surface.CornerRadius != default || button.FocusVisualStyle is not null ||
+            Math.Abs(surface.ActualWidth - 32) > 1 || Math.Abs(surface.ActualHeight - 30) > 1 ||
+            Math.Abs(button.ActualHeight - hitHeight) > 1 ||
+            button.Content is not System.Windows.Shapes.Path { Data: not null })
+            throw new InvalidOperationException("Caption controls should use the shared rectangular highlight and retain their hit area.");
+        var center = surface.TranslatePoint(new Point(surface.ActualWidth / 2, surface.ActualHeight / 2), button);
+        if (Math.Abs(center.X - button.ActualWidth / 2) > 1 || Math.Abs(center.Y - button.ActualHeight / 2) > 1)
+            throw new InvalidOperationException("The caption highlight is not centered over the glyph.");
+    }
+
+    private void CheckDialogTheme(string output, double dpi)
+    {
+        var settings = new Form(this, "Session settings", 452);
+        settings.Text("Session _name", "Router console");
+        settings.Choice("_Encoding", new[] { "UTF-8", "GB18030" }, "UTF-8");
+        settings.Flag("Reconnect automatically", true);
+        Check(settings, "settings.png", dialog => ((Button)dialog.Template.FindName("DialogClose", dialog))
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+        if (settings.Response != Confirmation.Cancel)
+            throw new InvalidOperationException("Closing a dialog from its caption changed the result.");
+
+        var confirm = Form.CreateConfirmation(this, "Replace saved session",
+            "A saved session named “Router console” already exists.", "Replace", "Open only");
+        Check(confirm, "confirmation.png", dialog =>
+        {
+            var footer = ((DockPanel)dialog.Content).Children.OfType<StackPanel>().Single();
+            var actions = footer.Children.OfType<StackPanel>().Single();
+            var cancel = actions.Children.OfType<Button>().Single(button => button.IsCancel);
+            if (!cancel.IsDefault) throw new InvalidOperationException("Confirmation should default to Cancel.");
+            actions.Children.OfType<Button>().Single(button => Equals(button.Content, "Open only"))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        });
+        if (confirm.Response != Confirmation.Alternate)
+            throw new InvalidOperationException("The alternative confirmation action did not return its result.");
+
+        void Check(Form dialog, string filename, Action<Form> complete)
+        {
+            Exception? failure = null;
+            dialog.ContentRendered += (_, _) =>
+            {
+                try
+                {
+                    Capture(DialogSurface(dialog), Path.Combine(output, filename), dpi);
+                    complete(dialog);
+                }
+                catch (Exception ex) { failure = ex; dialog.Close(); }
+            };
+            dialog.ShowDialog();
+            if (failure is not null) throw new InvalidOperationException("Dialog theme smoke failed.", failure);
+        }
+    }
+
+    private FrameworkElement DialogSurface(Window dialog)
+    {
+        if (dialog.WindowStyle != WindowStyle.None || dialog.Template.FindName("DialogCaption", dialog) is not Border caption ||
+            dialog.Template.FindName("DialogFrame", dialog) is not Border frame ||
+            !ReferenceEquals(caption.Background, frame.Background) || caption.BorderThickness != new Thickness(0))
+            throw new InvalidOperationException("The title and body should share a continuous dialog background.");
+        CheckCaptionButton((Button)dialog.Template.FindName("DialogClose", dialog), caption.ActualHeight);
+        return frame;
     }
 
     private async Task CheckSavedSessions(string output, double dpi)
     {
         const string testPort = "COM2147483647";
-        var serial = CaptureDraft(ssh: false, "Router console") with { Port = testPort, Reconnect = false };
+        var serial = CaptureDraft(ssh: false, "Router console") with { Port = testPort };
+        if (serial.Settings != new SerialSettings(9600, 7, Parity.Even, StopBits.Two, FlowControl.XonXoff, Dtr: false) ||
+            serial.Encoding != "GB18030" || serial.Newline != "LF" || serial.Reconnect)
+            throw new InvalidOperationException("New session did not carry the selected serial and terminal options.");
+        await CheckSerialEditor(serial, output, dpi);
         var ssh = CaptureDraft(ssh: true, "Lab gateway");
         string temporary = Path.Combine(output, "profile-test-" + Guid.NewGuid().ToString("N") + ".json");
         storePath = temporary;
@@ -384,6 +578,8 @@ public partial class MainWindow
             await OpenProfile(serial, save: true);
             var serialTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
             var serialSession = active!.Session;
+            if (active.Profile.Settings != serial.Settings || serialSession.Encoding.CodePage != 54936)
+                throw new InvalidOperationException("The new serial session did not receive the selected options.");
             await Until(() => serialSession.State == SessionState.Offline && serialSession.Detail.Length > 0);
             await OpenProfile(ssh, save: true);
             var sshTab = (System.Windows.Controls.TabItem)Tabs.SelectedItem;
@@ -414,11 +610,15 @@ public partial class MainWindow
 
             saved = [];
             await LoadSaved();
-            if (saved.Length != 2 || !saved.Any(profile => profile.Port == testPort && profile.Settings.Baud == 9600) ||
+            if (saved.Length != 2 || !saved.Any(profile => profile.Port == testPort && profile.Settings == serial.Settings &&
+                    profile.Encoding == serial.Encoding && profile.Newline == serial.Newline && profile.Reconnect == serial.Reconnect) ||
                 !saved.Any(profile => profile.Ssh == new SshEndpoint("example.invalid", 10022, "operator")))
                 throw new InvalidOperationException("Saved session reload did not preserve both connection types.");
-            var menu = SavedSessionsMenu(active!);
-            OpenMenu(ProfilesButton, menu);
+            StartSavedButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => openMenu is { IsOpen: true });
+            var menu = openMenu!;
+            if (menu.PlacementTarget != StartSavedButton)
+                throw new InvalidOperationException("The Start page did not open its Saved sessions menu.");
             await RenderWait();
             Capture(menu, Path.Combine(output, "saved-sessions.png"), dpi);
             var entry = menu.Items.OfType<System.Windows.Controls.MenuItem>()
@@ -435,7 +635,7 @@ public partial class MainWindow
             var workspace = active!;
             var reopenedSerial = workspace.Session;
             await Until(() => reopenedSerial.State == SessionState.Offline && reopenedSerial.Detail.Length > 0);
-            await reopenedSerial.StartAsync(_ => ValueTask.FromResult<IConnection>(new DemoConnection()), reconnect: false);
+            await reopenedSerial.StartAsync(_ => ValueTask.FromResult<IConnection>(new DemoConnection(encoding: workspace.Profile.Encoding)), reconnect: false);
             await Until(() => reopenedSerial.State == SessionState.Online);
             workspace.Profile = workspace.Profile with { Serial = workspace.Profile.Settings with { Baud = 19200 } };
             int openTabs = Tabs.Items.Count;
@@ -505,17 +705,19 @@ public partial class MainWindow
         {
             var dialog = new SessionDialog(this, ["COM3"]);
             Exception? failure = null;
-            dialog.ContentRendered += (_, _) =>
+            dialog.ContentRendered += async (_, _) =>
             {
                 try
                 {
                     var nameField = dialog.ProfileName;
+                    CheckCorners(nameField.Template.FindName("field", nameField) as Border, "ControlCorners");
+                    CheckCorners(dialog.SerialType.Template.FindName("chip", dialog.SerialType) as Border, "ControlCorners");
                     var caret = nameField.GetRectFromCharacterIndex(0);
                     if (caret.IsEmpty || Math.Abs(caret.Top + caret.Height / 2 - nameField.ActualHeight / 2) > 1.5 ||
                         Math.Abs(caret.Left - nameField.Padding.Left) > 4 ||
                         nameField.CaretIndex != 0 || nameField.Tag is not null)
                         throw new InvalidOperationException("The empty session-name caret is not centered at the start of the input.");
-                    if (!ssh) Capture(dialog.Sheet, Path.Combine(output, "new-session-caret.png"), dpi);
+                    if (!ssh) Capture(DialogSurface(dialog), Path.Combine(output, "new-session-caret.png"), dpi);
                     dialog.ProfileName.Text = name;
                     dialog.SaveSession.IsChecked = true;
                     if (ssh)
@@ -524,10 +726,51 @@ public partial class MainWindow
                         dialog.Host.Text = "example.invalid";
                         dialog.UserName.Text = "operator";
                         dialog.SshPort.Text = "10022";
+                        if (dialog.LineOptions.IsVisible) throw new InvalidOperationException("Serial options leaked into the SSH form.");
                     }
-                    else dialog.Baud.Text = "9600";
+                    else
+                    {
+                        dialog.Baud.Text = "9600";
+                        var line = dialog.LineOptions;
+                        line.DataBits.SelectedItem = 7;
+                        line.ParityChoice.SelectedItem = Parity.Even;
+                        line.Flow.SelectedValue = FlowControl.RtsCts;
+                        if (line.Rts.IsEnabled || !line.Dtr.IsEnabled)
+                            throw new InvalidOperationException("RTS/CTS did not disable manual RTS.");
+                        line.Flow.SelectedValue = FlowControl.XonXoff;
+                        line.Dtr.IsChecked = false;
+                        line.Reconnect.IsChecked = false;
+                        line.EncodingChoice.SelectedItem = "GB18030";
+                        line.Newline.SelectedItem = "LF";
+                        line.Stop.SelectedValue = StopBits.OneAndHalf;
+                        dialog.OpenButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if (!dialog.IsVisible || !dialog.Error.Text.Contains("require 5 data bits"))
+                            throw new InvalidOperationException("New session did not reject an invalid serial frame.");
+                        line.Stop.SelectedValue = StopBits.Two;
+                        dialog.Error.Text = "";
+                    }
                     dialog.UpdateLayout();
-                    Capture(dialog.Sheet, Path.Combine(output, ssh ? "new-ssh.png" : "new-serial.png"), dpi);
+                    CheckActionPair(dialog.CancelButton, dialog.OpenButton);
+                    Capture(DialogSurface(dialog), Path.Combine(output, ssh ? "new-ssh.png" : "new-serial.png"), dpi);
+                    if (!ssh)
+                    {
+                        double normalHeight = dialog.MaxHeight;
+                        dialog.MaxHeight = 390;
+                        await RenderWait();
+                        double actionBottom = dialog.OpenButton.TranslatePoint(new Point(0, dialog.OpenButton.ActualHeight), dialog).Y;
+                        if (dialog.SetupFields.ScrollableHeight <= 0 || actionBottom > dialog.ActualHeight)
+                            throw new InvalidOperationException("The bounded serial dialog did not scroll its fields or keep its actions visible.");
+                        Capture(DialogSurface(dialog), Path.Combine(output, "new-serial-low-height.png"), dpi);
+                        dialog.MaxHeight = normalHeight;
+                        await RenderWait();
+                        var ports = dialog.AvailablePorts;
+                        var popup = (Popup)ports.Template.FindName("PART_Popup", ports);
+                        ports.IsDropDownOpen = true;
+                        await Until(() => popup.Child is FrameworkElement { IsVisible: true, ActualWidth: > 0 });
+                        CheckCorners(popup.Child as Border, "PopupCorners");
+                        Capture((FrameworkElement)popup.Child, Path.Combine(output, "com-port-menu.png"), dpi);
+                        ports.IsDropDownOpen = false;
+                    }
                     dialog.OpenButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                     if (dialog.IsVisible) throw new InvalidOperationException("New session validation failed: " + dialog.Error.Text);
                 }
@@ -538,12 +781,48 @@ public partial class MainWindow
         }
     }
 
+    private async Task CheckSerialEditor(SessionProfile profile, string output, double dpi)
+    {
+        var inspect = Dispatcher.InvokeAsync(async () =>
+        {
+            Form? editor = null;
+            await Until(() => (editor = OwnedWindows.OfType<Form>().FirstOrDefault(window => window.IsVisible && window.Title == "Session settings")) is not null);
+            try
+            {
+                await RenderWait();
+                var panel = (DockPanel)editor!.Content;
+                var fields = (StackPanel)panel.Children.OfType<ScrollViewer>().Single().Content;
+                var options = fields.Children.OfType<SerialOptions>().Single();
+                if (options.ApplyTo(profile, profile.Settings.Baud) != profile)
+                    throw new InvalidOperationException("Serial settings did not load the complete profile.");
+                Capture(DialogSurface(editor), Path.Combine(output, "serial-settings.png"), dpi);
+                options.Newline.SelectedItem = "CR";
+                panel.Children.OfType<StackPanel>().Single().Children.OfType<StackPanel>().Single().Children
+                    .OfType<Button>().Single(button => button.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            finally { if (editor?.IsVisible == true) editor.Close(); }
+        }, DispatcherPriority.ApplicationIdle).Task.Unwrap();
+        var edited = Form.Edit(this, profile, ["COM3"]);
+        await inspect;
+        if (edited != (profile with { Newline = "CR" }))
+            throw new InvalidOperationException("The serial settings form did not preserve the profile when editing the newline.");
+    }
+
     private void Capture(string path, double dpi) => Capture(Root, path, dpi);
 
-    private static void Capture(FrameworkElement surface, string path, double dpi)
+    private static void Capture(FrameworkElement surface, string path, double dpi) =>
+        Capture(surface, new Size(surface.ActualWidth, surface.ActualHeight), path, dpi);
+
+    private void CheckCorners(Border? surface, string resource)
     {
-        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(surface.ActualWidth * dpi / 96),
-            (int)Math.Ceiling(surface.ActualHeight * dpi / 96), dpi, dpi, PixelFormats.Pbgra32);
+        if (surface is null || surface.CornerRadius != (CornerRadius)FindResource(resource))
+            throw new InvalidOperationException($"Unexpected border geometry for '{surface?.Name}' using '{resource}'.");
+    }
+
+    private static void Capture(Visual surface, Size size, string path, double dpi)
+    {
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(size.Width * dpi / 96),
+            (int)Math.Ceiling(size.Height * dpi / 96), dpi, dpi, PixelFormats.Pbgra32);
         bitmap.Render(surface);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));

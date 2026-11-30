@@ -119,10 +119,7 @@ public partial class MainWindow
     private void BeginSshShell()
     {
         if (active is not { Session.State: SessionState.Offline, Demo: false } tab || tab.Input.Mode != PromptMode.None)
-        {
-            AddTab(new());
-            tab = active!;
-        }
+            tab = ShowStart();
         tab.Input.Reset(PromptMode.Command);
         tab.Input.Insert("ssh ");
         Console.Focus();
@@ -284,8 +281,8 @@ public partial class MainWindow
     {
         if (tab.Profile.Ssh is not { } endpoint) throw new InvalidOperationException("Select an SSH session first.");
         if (tab.Session.State != SessionState.Offline) throw new InvalidOperationException("Disconnect the SSH session before forgetting its key.");
-        if (MessageBox.Show(this, $"Forget the saved SSH host key for {endpoint.Host}:{endpoint.Port}?",
-            "SSH host key", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        if (Form.Confirm(this, "Forget SSH host key", $"Forget the saved SSH host key for {endpoint.Display}?", "Forget")
+            != Confirmation.Accept)
             return;
         await KnownHosts.ForgetAsync(endpoint);
         tab.Report(tab.Stamp, "SSH host key removed.");

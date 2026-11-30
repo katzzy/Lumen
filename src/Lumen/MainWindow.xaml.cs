@@ -1,4 +1,3 @@
-using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -19,14 +18,8 @@ namespace Lumen;
 
 public partial class MainWindow : Window
 {
-    public static readonly DependencyProperty IsOnlyTabProperty = DependencyProperty.RegisterAttached(
-        "IsOnlyTab", typeof(bool), typeof(MainWindow), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits));
-
-    public static bool GetIsOnlyTab(DependencyObject element) => (bool)element.GetValue(IsOnlyTabProperty);
-    public static void SetIsOnlyTab(DependencyObject element, bool value) => element.SetValue(IsOnlyTabProperty, value);
-
-    private static readonly Geometry MaximizeIcon = Geometry.Parse("M 3,3 H 13 V 13 H 3 Z");
-    private static readonly Geometry RestoreIcon = Geometry.Parse("M 3,6 H 10 V 13 H 3 Z M 6,4 V 3 H 13 V 10 H 12");
+    private static readonly Geometry MaximizeIcon = Geometry.Parse("M 3.5,3.5 H 12.5 V 12.5 H 3.5 Z");
+    private static readonly Geometry RestoreIcon = Geometry.Parse("M 3.5,6.5 H 10.5 V 13.5 H 3.5 Z M 6.5,6.5 V 3.5 H 13.5 V 10.5 H 10.5");
     private sealed class Workspace(SessionProfile profile, Action requestRefresh)
     {
         public SessionProfile Profile = profile;
@@ -73,6 +66,7 @@ public partial class MainWindow : Window
     private string[] devices = [];
     private SessionProfile[] saved = [];
     private PortNotifications? notifications;
+    private ContextMenu? openMenu;
     private bool changingScroll, closing, canClose;
     private int portGeneration;
 
@@ -86,9 +80,7 @@ public partial class MainWindow : Window
             ("Copy selection", () => Copy()), ("Paste", () => Paste()),
             ("Select visible", () => { Console.SelectVisible(); return Task.CompletedTask; }));
         InputMethod.SetIsInputMethodSuspended(Console, false);
-        ((INotifyCollectionChanged)Tabs.Items).CollectionChanged += (_, _) =>
-            SetIsOnlyTab(Tabs, Tabs.Items.Count == 1);
-        AddTab(new());
+        ShowStart();
         SourceInitialized += (_, _) => notifications = new(this, () => { deviceUpdate.Stop(); deviceUpdate.Start(); });
         StateChanged += (_, _) =>
         {
@@ -115,10 +107,6 @@ public partial class MainWindow : Window
 
     private void WindowResized(object sender, SizeChangedEventArgs e)
     {
-        if (SavedLabel is not null)
-            SavedLabel.Visibility = e.NewSize.Width >= 600 ? Visibility.Visible : Visibility.Collapsed;
-        if (AppMark is not null)
-            AppMark.Visibility = e.NewSize.Width >= 570 ? Visibility.Visible : Visibility.Collapsed;
         if (Tabs is not null) RequestTabLayout();
     }
 
@@ -131,19 +119,33 @@ public partial class MainWindow : Window
         _ = Dispatcher.InvokeAsync(() =>
         {
             tabLayoutRequested = false;
-            double brandWidth = AppMark.Visibility == Visibility.Visible ? AppMark.ActualWidth + AppMark.Margin.Right : 0;
-            double room = TitleBar.ActualWidth - CaptionControls.ActualWidth - TitleTools.ActualWidth -
-                TitleTools.Margin.Right - brandWidth - NewButton.ActualWidth;
-            var items = Tabs.Items.OfType<TabItem>().ToArray();
-            const double startWidth = 90;
-            var starter = items.FirstOrDefault(tab => tab.Uid == "HOME");
-            bool reserveStarter = starter is not null && items.Length > 1 && room >= startWidth * items.Length;
-            double max = reserveStarter
-                ? Math.Clamp(Math.Floor((room - startWidth) / (items.Length - 1)), 78, 220)
-                : Math.Clamp(Math.Floor(room / Math.Max(1, items.Length)), 78, 220);
-            foreach (var tab in items) tab.MaxWidth = reserveStarter && ReferenceEquals(tab, starter) ? startWidth : max;
+            double room = Math.Floor(TitleBar.ActualWidth - CaptionControls.ActualWidth - ToolsButton.ActualWidth -
+                ToolsButton.Margin.Right - HomeButton.ActualWidth - HomeButton.Margin.Right - NewButton.ActualWidth);
+            var items = VisibleSessionTabs().ToArray();
+            if (items.Length == 0) return;
+            const double maxWidth = 220;
+            var unconstrained = new Size(double.PositiveInfinity, double.PositiveInfinity);
+            foreach (var tab in items)
+            {
+                tab.MaxWidth = maxWidth;
+                tab.Measure(unconstrained);
+            }
+
+            if (items.Length == 1)
+                items[0].MaxWidth = Math.Clamp(room, items[0].MinWidth, maxWidth);
+            else if (Tabs.SelectedItem is TabItem selected && items.Sum(tab => tab.DesiredSize.Width) > room)
+            {
+                var others = items.Where(tab => tab != selected).ToArray();
+                double otherMinimum = others.Sum(tab => tab.MinWidth);
+                // The strip can scroll when it cannot show every tab at its minimum width.
+                double reserve = room >= selected.MinWidth + otherMinimum ? otherMinimum : others.Min(tab => tab.MinWidth);
+                double selectedWidth = Math.Clamp(room - reserve, selected.MinWidth, Math.Max(selected.MinWidth, selected.DesiredSize.Width));
+                double extra = Math.Max(0, Math.Floor((room - selectedWidth - otherMinimum) / others.Length));
+                selected.MaxWidth = selectedWidth;
+                foreach (var tab in others) tab.MaxWidth = Math.Min(tab.MinWidth + extra, maxWidth);
+            }
             Tabs.UpdateLayout();
-            (Tabs.SelectedItem as TabItem)?.BringIntoView();
+            if (Tabs.SelectedItem is TabItem { Visibility: Visibility.Visible } selectedTab) selectedTab.BringIntoView();
         }, DispatcherPriority.Loaded);
     }
 
@@ -168,13 +170,33 @@ public partial class MainWindow : Window
         return tab;
     }
 
-    private static void UpdateTabHeading(TabItem item, Workspace tab)
+    private IEnumerable<TabItem> VisibleSessionTabs() =>
+        Tabs.Items.OfType<TabItem>().Where(item => item.Visibility == Visibility.Visible);
+
+    private Workspace ShowStart()
+    {
+        var start = Tabs.Items.OfType<TabItem>().FirstOrDefault(item => item.Tag is Workspace { IsStart: true });
+        if (start?.Tag is not Workspace workspace) return AddTab(new());
+        Tabs.SelectedItem = start;
+        return workspace;
+    }
+
+    private void HomeClick(object sender, RoutedEventArgs e)
+    {
+        ShowStart().Input.Reset();
+        Console.Focus();
+        Refresh();
+    }
+
+    private void UpdateTabHeading(TabItem item, Workspace tab)
     {
         bool start = tab.IsStart;
         item.Header = start ? "Start" : tab.Profile.Name;
+        item.Visibility = start ? Visibility.Collapsed : Visibility.Visible;
         item.Uid = start ? "HOME" : tab.Demo ? "DEMO" : tab.Profile.Ssh is not null ? "SSH" : "COM";
         item.ToolTip = start ? "Start a session" : $"{item.Uid} · {tab.Profile.Name}";
         AutomationProperties.SetName(item, (string)item.ToolTip);
+        RequestTabLayout();
     }
 
     private void TabsWheel(object sender, MouseWheelEventArgs e)
@@ -196,6 +218,7 @@ public partial class MainWindow : Window
         RequestTabLayout();
         BindTerminal(next);
         SearchPanel.Visibility = Visibility.Collapsed;
+        Query.Text = next.Hex ? next.HexSearchQuery : next.SearchQuery;
         Refresh(force: true);
         if (IsLoaded) Console.Focus();
     }
@@ -304,7 +327,7 @@ public partial class MainWindow : Window
 
     private async Task CloseTab(TabItem item)
     {
-        if (item.Tag is not Workspace tab || (tab.IsStart && Tabs.Items.Count == 1)) return;
+        if (item.Tag is not Workspace { IsStart: false } tab) return;
         await Run(async () =>
         {
             tab.Transfer?.Cancel();
@@ -312,11 +335,17 @@ public partial class MainWindow : Window
             tab.Input.Reset();
             await tab.Session.StopAsync();
             int index = Tabs.Items.IndexOf(item);
-            if (index < 0 || (tab.IsStart && Tabs.Items.Count == 1)) return;
-            if (ReferenceEquals(Tabs.SelectedItem, item) && Tabs.Items.Count > 1)
-                Tabs.SelectedIndex = index < Tabs.Items.Count - 1 ? index + 1 : index - 1;
+            if (index < 0) return;
+            if (ReferenceEquals(Tabs.SelectedItem, item))
+            {
+                var sessions = VisibleSessionTabs().ToArray();
+                int current = Array.IndexOf(sessions, item);
+                var next = current + 1 < sessions.Length ? sessions[current + 1]
+                    : current > 0 ? sessions[current - 1] : null;
+                if (next is null) ShowStart();
+                else Tabs.SelectedItem = next;
+            }
             Tabs.Items.Remove(item);
-            if (Tabs.Items.Count == 0) AddTab(new());
             RequestTabLayout();
         });
     }
@@ -359,6 +388,7 @@ public partial class MainWindow : Window
         tab.Hex = !tab.Hex;
         tab.Offset = null;
         BindTerminal(tab);
+        Query.Text = tab.Hex ? tab.HexSearchQuery : tab.SearchQuery;
         Console.Focus();
         Refresh(force: true);
     }
@@ -397,9 +427,9 @@ public partial class MainWindow : Window
         long received = session.Received;
         Query.Tag = tab.Hex ? "Find hexadecimal bytes" : "Find in scrollback";
         DrawPrompt(tab);
-        EmptyState.Visibility = state == SessionState.Offline && received == 0 &&
-            tab.IsStart && tab.Input.Mode == PromptMode.None
-            ? Visibility.Visible : Visibility.Collapsed;
+        bool showStart = state == SessionState.Offline && received == 0 && tab.IsStart && tab.Input.Mode == PromptMode.None;
+        EmptyState.Visibility = showStart ? Visibility.Visible : Visibility.Collapsed;
+        StatusBar.Visibility = showStart ? Visibility.Collapsed : Visibility.Visible;
         var status = (tab.Profile, tab.Demo, state, tab.Hex, session.Locked, session.Detail, tab.Feedback, session.LogError);
         if (displayedStatus != status)
         {
@@ -593,8 +623,19 @@ public partial class MainWindow : Window
         if (e.Key == Key.F) { OpenFind(); e.Handled = true; }
         if (e.Key == Key.T) { NewClick(this, e); e.Handled = true; }
         if (e.Key == Key.W && Tabs.SelectedItem is TabItem item) { _ = CloseTab(item); e.Handled = true; }
-        if (e.Key == Key.Tab && Tabs.Items.Count > 1)
-        { Tabs.SelectedIndex = (Tabs.SelectedIndex + 1) % Tabs.Items.Count; e.Handled = true; }
+        if (e.Key == Key.Tab)
+        {
+            SelectNextSession();
+            e.Handled = true;
+        }
+    }
+
+    private void SelectNextSession()
+    {
+        var sessions = VisibleSessionTabs().ToArray();
+        if (sessions.Length == 0) return;
+        int selected = Array.IndexOf(sessions, Tabs.SelectedItem as TabItem);
+        Tabs.SelectedItem = sessions[(selected + 1) % sessions.Length];
     }
 
     private void OpenFind()
@@ -727,8 +768,14 @@ public partial class MainWindow : Window
         return menu;
     }
 
-    private static void OpenMenu(FrameworkElement button, ContextMenu menu, PlacementMode placement = PlacementMode.Bottom)
+    private void OpenMenu(FrameworkElement button, ContextMenu menu, PlacementMode placement = PlacementMode.Bottom)
     {
+        if (openMenu is { IsOpen: true } previous && !ReferenceEquals(previous, menu)) previous.IsOpen = false;
+        openMenu = menu;
+        menu.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(openMenu, menu)) openMenu = null;
+        };
         menu.PlacementTarget = button;
         menu.Placement = placement;
         menu.IsOpen = true;
