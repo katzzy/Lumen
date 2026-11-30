@@ -1,38 +1,49 @@
-# Lumen 2.2.8
+# Lumen
 
-原生 Windows x64 串口与 SSH 终端，基于 C#、.NET 10 和 WPF。每个标签页有独立的连接、终端、历史和配置。
+[简体中文](README.zh-CN.md) · [Downloads](https://github.com/katzzy/Lumen/releases) · [MIT License](LICENSE)
 
-## 安装与运行
+Lumen is a native Windows x64 serial and SSH terminal built with C#, .NET 10, and WPF. Each tab has its own connection, terminal history, and session settings.
 
-解压 ZIP 后运行 `Lumen.exe`。轻量包需要 **.NET 10 Desktop Runtime x64**。便携包自带运行时，配置保存在解压目录下的 `data/sessions.json`，因此应解压到有写权限的目录。轻量包将配置保存在 `%LOCALAPPDATA%/Lumen2/sessions.json`。Windows 10 的正式运行时支持依版本和生命周期而定，具体见 [Microsoft 的 Windows .NET 支持矩阵](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)。
+## Install
 
-## 连接与终端
+Download a ZIP from [GitHub Releases](https://github.com/katzzy/Lumen/releases), extract it, and run `Lumen.exe`.
 
-点击标题栏的 **+** 或按 Ctrl+T，新建串口或 SSH 会话。左上角的 Lumen 图标可返回 Start。勾选 **Save for later** 可保存当前配置，之后可通过 Start 页的 **Saved sessions** 或会话菜单里的 **Saved sessions** 打开。标题栏只显示已打开的会话，金色下划线标出当前会话。用 Ctrl+Tab 切换，用 **×** 或 Ctrl+W 关闭。
+| Package | Runtime | Session profiles |
+| --- | --- | --- |
+| `portable` | Included | `data/sessions.json` next to the executable. Extract to a writable directory. |
+| `light` | Requires .NET 10 Desktop Runtime (x64) | `%LOCALAPPDATA%/Lumen2/sessions.json` |
 
-新建串口会话时可在连接前设置 COM 口、波特率、数据位、校验、停止位、流控、DTR/RTS、自动重连、编码和发送换行。已开的会话可通过 **Session settings** 修改配置。
+For Windows version requirements, see [Microsoft's .NET support matrix](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions).
 
-1. 右键会话标签可连接、断开、保存或打开 **Session settings**。串口设置支持 COM 口、波特率、数据位、奇偶校验、停止位、流控、DTR/RTS、编码和发送换行。右上角的 **…** 会话菜单提供在线波特率、DSR、DTR/RTS 和 250 ms Break。
-2. 在空页面或 **…** 菜单中可打开内存演示。**Disconnect** 停止连接及其重试。开启自动重连后，连接失败会按 1、2、4、8、15、30 秒退避，稳定在线 10 秒后重置。
-3. 单击终端直接输入。终端按 VT 语义处理入站 CR 和 LF，Enter 按会话配置发送。支持 UTF-8、GB18030、常用 VT 光标控制、颜色、滚动区域和备用屏幕。使用 **… → Show hex view** 查看最近约 96 KiB 原始接收数据。发送任意字节时选择 **… → Send hex bytes in terminal**，输入 `00 FF 1A 0D` 后按 Enter 发送或 Esc 退出。
-4. 按 Ctrl+F 或选择 **… → Find in terminal**，在终端右上角搜索历史。文本搜索忽略大小写，Hex 视图接受十六进制字节序列。鼠标拖动或 Shift+方向键选取。Ctrl+Shift+C 复制，Ctrl+Shift+V 或 Shift+Insert 粘贴。使用 Shift+Page Up/Down 浏览。Ctrl+T 新建标签，Ctrl+Tab 切换标签。
-5. **Saved sessions** 也可保存当前配置并从 JSON 导入、导出。导入时同名配置由导入项替换。
+## Quick start
 
-保存配置时会合并其他 Lumen 实例已经写入的更改。若配置读取失败，先按错误提示中的路径备份并修复文件，再选择 **Saved sessions → Reload saved sessions** 恢复保存。
+1. Click **+** or press **Ctrl+T** to open a serial or SSH session. Choose **Save for later** to reuse it from **Saved sessions**. The Lumen icon returns to the start screen.
+2. For serial, choose a COM port and configure the baud rate, framing, flow control, DTR/RTS, encoding, newline, and reconnect behavior before opening.
+3. For SSH, enter the host, port, and username. You can also use **… → Open SSH in terminal** and enter `ssh user@host` or `ssh -p 10022 user@host`. Compare the displayed SHA-256 host key fingerprint with the server's fingerprint before accepting it. Known host keys are stored in `ssh-hosts.json` next to the session profiles. Save a profile to reuse the endpoint and username. Enter the password at each connection.
+4. Select **Try the memory demo** on the start screen to try the terminal with an in-memory loopback.
 
-## SSH
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+Tab / Ctrl+W | Switch sessions / close the current tab |
+| Ctrl+F | Find text or hexadecimal bytes in terminal output |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste |
+| Shift+Page Up / Shift+Page Down | Scroll terminal history |
 
-点击 **+** 选择 **SSH**，填写主机、端口和用户名。也可以从 **… → Open SSH in terminal** 打开 `lumen>` 提示符并输入 `ssh user@host`，非默认端口使用 `ssh -p 10022 user@host`。输入密码后按 Enter，密码不回显。首次遇到主机密钥时，核对 SHA-256 指纹后输入 `yes`，或输入 `no` 取消。Esc 和 Ctrl+C 可退出本地提示。
+## Terminal features
 
-主机密钥按主机及端口保存在配置目录下的 `ssh-hosts.json`。密钥变化会阻止连接。核实服务器确实更换密钥后，可以从 **…** 菜单清除该 SSH 会话的记录。配置文件保存 SSH 地址和用户，重新连接时再次输入密码。连接后，键盘直接发往远程命令行，调整窗口会同步远程 PTY 行列数。
+- **Serial and VT terminal** supports UTF-8 and GB18030, VT cursor controls, colors, and alternate screens. The session menu includes live baud-rate changes, DTR/RTS controls, DSR monitoring, and a 250 ms Break.
+- **Hex view** displays the most recent buffered raw bytes, up to 96 KiB. **Send hex bytes in terminal** accepts sequences such as `00 FF 1A 0D`.
+- **Automation** includes quick commands, line highlighting, paced paste, raw and UTF-8 receive logs, and scripts with `send`, `hex`, `wait`, and `expect`.
+- **File transfer** over serial supports XMODEM CRC, XMODEM-1K CRC, XMODEM-Checksum, and single-file YMODEM. Start the matching transfer on the peer before choosing **Send file** or **Receive file**.
+- **Saved sessions** supports JSON import and export. An imported profile replaces an existing profile with the same name.
 
-## 运维
+### Session operations
 
-- **… → Lock session** 阻止发送和新文件传输。可继续查看、搜索和复制。进行中的文件传输可从进度栏取消。
-- **… → Edit quick commands** 使用 `名称 | 命令` 配置快捷发送。**Edit highlight rules** 使用 `#RRGGBB | 正则` 设置整行着色，按规则顺序采用首个匹配。表达式使用 .NET 非回溯正则子集。
-- **Settings** 中可配置每行粘贴延迟及等待的固定回显文本。每行最长等待 5 秒。脚本和粘贴期间串行化快捷命令和键盘发送。
-- 日志以追加方式写入。文本日志将收到的字节按会话编码解码并保存为 UTF-8，保留控制序列。原始日志保存收到的每个字节。断开会关闭日志，重新建立连接后可再次选择日志文件。
-- **… → Run script / Expect** 每行一条指令。`send` 加上配置的换行，`hex` 发送原始字节，`wait` 接受毫秒，`expect` 从上次发送或匹配的位置查找固定字符串，最长等待 5 秒。以 `#` 开头的行是注释。
+- Open **Session settings** from the tab's context menu to edit a disconnected session. **Disconnect** stops the connection and automatic retries. Automatic reconnect uses delays of 1, 2, 4, 8, 15, and 30 seconds, resetting after 10 seconds online.
+- **Lock session** blocks sending and starting new transfers. Search and copy remain available. Use the transfer progress bar to cancel a transfer.
+- Quick commands use `name | command`. Highlight rules use `#RRGGBB | regex` and use the first matching rule for each row. Highlight expressions use .NET's non-backtracking regex engine.
+- Session settings let you add a delay and wait for a specific echo after each pasted line. Each echo wait is limited to five seconds. A text receive log decodes bytes using the session encoding and appends UTF-8 text with control sequences preserved. A raw log appends the original bytes. Disconnecting closes the log.
+- Script commands take one instruction per line. `send` adds the configured newline, `hex` sends bytes, `wait` takes milliseconds, and `expect` waits up to five seconds for a literal string after the previous send or match. Lines beginning with `#` are comments.
 
 ```text
 send help
@@ -41,12 +52,39 @@ wait 100
 hex 00 FF 0D
 ```
 
-## 文件传输
+Profile saves merge changes already written by other Lumen instances. If profiles fail to load, back up and repair the file shown in the error, then choose **Saved sessions → Reload saved sessions**.
 
-在串口会话中先让对端准备好对应协议，然后从 **…** 选择 **Send file** 或 **Receive file**。支持 XMODEM CRC、XMODEM-1K CRC、XMODEM-Checksum 和单文件 YMODEM。进度栏显示收发字节和重试次数，可随时取消。传输独占会话写入。
+A changed SSH host key blocks the connection. After verifying that the server intentionally changed its key, use **Forget saved SSH host key** in the session menu before reconnecting. The remote PTY follows the terminal dimensions when the window is resized.
 
-接收在目的目录创建唯一的临时文件。完成协议后才提交到选择的文件名，提交时如果发现目标已存在会询问是否替换。取消、协议异常或拒绝覆盖会保留原文件。YMODEM 要求报头包含有效长度并验证接收长度。XMODEM 默认保留接收块的全部字节。可以在接收弹窗选择从最后一块删除尾部 `0x1A`，合法数据以该字节结尾时应保持默认。
+Received files are written to a temporary file in the destination directory and moved into place after a successful transfer. Lumen asks before replacing an existing file. XMODEM keeps the contents of the last block by default. Enable the option to strip trailing `0x1A` only when those bytes are padding.
 
-## 构建与验证
+## Build and test
 
-在 Windows x64 上使用 .NET 10 SDK 和 PowerShell 7.2 或更新版运行 `./build.ps1`。脚本构建 Release、执行测试并在 `artifacts/release` 生成两个 ZIP、SHA-256 和体积清单。WPF 禁用裁剪。离线且已缓存运行时包时可使用 `-Offline`。运行 `./scripts/verify.ps1` 对发布包执行冒烟和性能验证。可通过 `-BaselineZip` 传入旧版发布 ZIP。
+Use Windows x64, the .NET 10 SDK, and PowerShell 7.2 or later. Run these commands from the repository root.
+
+```powershell
+dotnet build Lumen.slnx -c Release
+dotnet run --project src/Lumen/Lumen.csproj -c Release
+dotnet run --project tests/Lumen.Tests/Lumen.Tests.csproj -c Release
+```
+
+Run `./build.ps1` to build, run the test harness, and create both ZIP variants, `SHA256SUMS.txt`, and `packages.json` in `artifacts/release`. Use `-Offline` when dependencies and runtime packs are already cached. Run `./scripts/verify.ps1` to smoke-test and benchmark the packaged app. Pass `-BaselineZip` to compare with an older build.
+
+## Source layout
+
+| Path | Responsibility |
+| --- | --- |
+| `src/Lumen` | WPF application. `MainWindow.*.cs` covers tabs, menus, profiles, search, and rendering updates. `TerminalView.cs` draws terminal output. `Theme/` holds shared styles and vector graphics. |
+| `src/Lumen.Core` | Transport interfaces, session lifecycle, terminal emulation, profile storage, and XMODEM/YMODEM. Start with `Session.cs`, `Terminal.cs`, and `Terminal.Parser.cs`. |
+| `src/Lumen.Serial` | Windows COM enumeration, configuration, and asynchronous I/O. |
+| `src/Lumen.Ssh` | SSH.NET transport, remote PTY sizing, and host key verification. |
+| `tests/Lumen.Tests` | Console-based regression harness for the terminal, connections, profiles, and file transfers. |
+| `tests/Lumen.Bench` | Benchmark harness used by the package verification script. |
+
+Both transports implement `IConnection`. A `Session` owns the connection lifecycle and routes incoming bytes to the terminal or an active file transfer. The WPF terminal view draws from row snapshots, reusing unchanged rows between frames.
+
+For bug reports or pull requests, include steps to reproduce the behavior and the relevant test or verification results.
+
+## License
+
+Lumen is available under the [MIT License](LICENSE). Dependency notices are included in the `notices/` folder in release packages.

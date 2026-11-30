@@ -83,7 +83,8 @@ try {
             Copy-RuntimeNotices $publish $project
         }
         Copy-SshNotices $publish $project
-        Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $publish
+        $documents = 'README.md', 'README.zh-CN.md', 'LICENSE' | ForEach-Object { Join-Path $root $_ }
+        Copy-Item -LiteralPath $documents -Destination $publish
         [IO.Compression.ZipFile]::CreateFromDirectory($publish,$archive,[IO.Compression.CompressionLevel]::SmallestSize,$false)
         $bytes = (Get-ChildItem -LiteralPath $publish -File -Recurse | Measure-Object Length -Sum).Sum
         [PSCustomObject]@{
