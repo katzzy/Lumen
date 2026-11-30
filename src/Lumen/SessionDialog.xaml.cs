@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using Lumen.Core;
+using Lumen.Serial;
 
 namespace Lumen;
 
@@ -41,33 +42,38 @@ internal partial class SessionDialog : Window
         try
         {
             string name = ProfileName.Text.Trim();
-            if (SshType.IsChecked == true)
-            {
-                string host = Host.Text.Trim();
-                if (host.StartsWith('[') && host.EndsWith(']')) host = host[1..^1];
-                if (!int.TryParse(SshPort.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var port))
-                    throw new FormatException("Enter an SSH port between 1 and 65535.");
-                var endpoint = new SshEndpoint(host, port, UserName.Text.Trim());
-                endpoint.Validate();
-                Profile = new(name.Length > 0 ? name : endpoint.Display, Newline: "CR", Reconnect: false, Ssh: endpoint);
-            }
-            else
-            {
-                string port = ManualPort.Visibility == Visibility.Visible ? ManualPort.Text.Trim().ToUpperInvariant()
-                    : (string)AvailablePorts.SelectedItem;
-                if (!port.StartsWith("COM", StringComparison.Ordinal) || !int.TryParse(port.AsSpan(3),
-                    NumberStyles.None, CultureInfo.InvariantCulture, out int portNumber) || portNumber < 1)
-                    throw new FormatException("Enter a COM port such as COM3.");
-                int rate = SerialOptions.ParseBaud(Baud.Text);
-                Profile = LineOptions.ApplyTo(new(name.Length > 0 ? name : $"COM{portNumber} · {rate}", $"COM{portNumber}"), rate);
-            }
-
-            Profile.Validate();
+            var profile = SshType.IsChecked == true ? ReadSshProfile(name) : ReadSerialProfile(name);
+            profile.Validate();
+            Profile = profile;
             DialogResult = true;
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException)
         {
             Error.Text = ex.Message;
         }
+    }
+
+    private SessionProfile ReadSshProfile(string name)
+    {
+        string host = Host.Text.Trim();
+        if (host.StartsWith('[') && host.EndsWith(']')) host = host[1..^1];
+        if (!int.TryParse(SshPort.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int port))
+            throw new FormatException("Enter an SSH port between 1 and 65535.");
+
+        var endpoint = new SshEndpoint(host, port, UserName.Text.Trim());
+        return new(name.Length > 0 ? name : endpoint.Display, Newline: "CR", Reconnect: false, Ssh: endpoint);
+    }
+
+    private SessionProfile ReadSerialProfile(string name)
+    {
+        string? port = ManualPort.Visibility == Visibility.Visible ? ManualPort.Text.Trim()
+            : AvailablePorts.SelectedItem as string;
+        if (!WindowsSerial.TryGetPortNumber(port, out int portNumber))
+            throw new FormatException("Enter a COM port such as COM3.");
+
+        string device = $"COM{portNumber}";
+        int baud = SerialOptions.ParseBaud(Baud.Text);
+        var profile = new SessionProfile(name.Length > 0 ? name : $"{device} · {baud}", device);
+        return LineOptions.ApplyTo(profile, baud);
     }
 }

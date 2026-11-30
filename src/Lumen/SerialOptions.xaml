@@ -2,7 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <StackPanel>
-    <TextBlock Text="Serial line" FontWeight="SemiBold" Margin="0,0,0,8"/>
+    <TextBlock Text="Serial line" Style="{StaticResource FormSectionHeading}" Margin="0,0,0,8"/>
     <Grid>
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="10"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -28,7 +28,7 @@
       <CheckBox x:Name="Rts" Content="Assert RTS" ToolTipService.ShowOnDisabled="True"/>
       <CheckBox x:Name="Reconnect" Content="Reconnect automatically"/>
     </WrapPanel>
-    <TextBlock Text="Terminal" FontWeight="SemiBold" Margin="0,16,0,8"/>
+    <TextBlock Text="Terminal" Style="{StaticResource FormSectionHeading}"/>
     <Grid>
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <StackPanel>

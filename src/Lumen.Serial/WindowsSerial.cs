@@ -29,14 +29,21 @@ public sealed class WindowsSerial : IConnection
         if (key is null) return [];
         return key.GetValueNames().Select(name => key.GetValue(name)).OfType<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(port => int.TryParse(port.AsSpan(Math.Min(3, port.Length)), out int number) ? number : int.MaxValue)
+            .OrderBy(port => TryGetPortNumber(port, out int number) ? number : int.MaxValue)
             .ToArray();
+    }
+
+    public static bool TryGetPortNumber(string? port, out int number)
+    {
+        number = 0;
+        return port is not null && port.StartsWith("COM", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(port.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out number) &&
+            number > 0;
     }
 
     public static WindowsSerial Open(string port, SerialSettings settings)
     {
-        if (port is null || !port.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ||
-            !int.TryParse(port.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out int number) || number < 1)
+        if (!TryGetPortNumber(port, out int number))
             throw new ArgumentException("Select a valid COM port.");
         var handle = CreateFile($@"\\.\COM{number}", 0xC0000000, 0, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
         if (handle.IsInvalid)

@@ -25,7 +25,7 @@ internal partial class SerialOptions : UserControl
             new(FlowControl.None, "None"), new(FlowControl.RtsCts, "RTS/CTS"),
             new(FlowControl.XonXoff, "XON/XOFF"), new(FlowControl.DtrDsr, "DTR/DSR")
         };
-        EncodingChoice.ItemsSource = new[] { "UTF-8", "GB18030" };
+        EncodingChoice.ItemsSource = TerminalEncoding.SupportedNames;
         Newline.ItemsSource = new[] { "CRLF", "CR", "LF", "None" };
         LoadProfile(new());
     }
@@ -44,23 +44,14 @@ internal partial class SerialOptions : UserControl
         Newline.SelectedItem = profile.Newline;
     }
 
-    public SessionProfile ApplyTo(SessionProfile profile, int baud)
+    public SessionProfile ApplyTo(SessionProfile profile, int baud) => profile with
     {
-        int dataBits = (int)DataBits.SelectedItem;
-        var stop = (StopBits)Stop.SelectedValue;
-        if (dataBits == 5 && stop == StopBits.Two)
-            throw new ArgumentException("With 5 data bits, select 1 or 1.5 stop bits.");
-        if (dataBits != 5 && stop == StopBits.OneAndHalf)
-            throw new ArgumentException("1.5 stop bits require 5 data bits.");
-        return profile with
-        {
-            Serial = new SerialSettings(baud, dataBits, (Parity)ParityChoice.SelectedItem, stop, (FlowControl)Flow.SelectedValue,
-                Dtr.IsChecked == true, Rts.IsChecked == true),
-            Reconnect = Reconnect.IsChecked == true,
-            Encoding = (string)EncodingChoice.SelectedItem,
-            Newline = (string)Newline.SelectedItem
-        };
-    }
+        Serial = new SerialSettings(baud, (int)DataBits.SelectedItem, (Parity)ParityChoice.SelectedItem,
+            (StopBits)Stop.SelectedValue, (FlowControl)Flow.SelectedValue, Dtr.IsChecked == true, Rts.IsChecked == true),
+        Reconnect = Reconnect.IsChecked == true,
+        Encoding = (string)EncodingChoice.SelectedItem,
+        Newline = (string)Newline.SelectedItem
+    };
 
     public static int ParseBaud(string text) =>
         int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value)

@@ -7,7 +7,7 @@ if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
 
 Add-Type -AssemblyName WindowsBase, PresentationCore, PresentationFramework
 $project = Join-Path $PSScriptRoot '../src/Lumen'
-[xml]$resources = [IO.File]::ReadAllText((Join-Path $project 'App.xaml'))
+[xml]$resources = [IO.File]::ReadAllText((Join-Path $project 'Theme/Palette.xaml'))
 $namespaces = [Xml.XmlNamespaceManager]::new($resources.NameTable)
 $namespaces.AddNamespace('wpf', 'http://schemas.microsoft.com/winfx/2006/xaml/presentation')
 $namespaces.AddNamespace('x', 'http://schemas.microsoft.com/winfx/2006/xaml')

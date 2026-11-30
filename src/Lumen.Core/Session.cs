@@ -8,6 +8,8 @@ public enum SessionState { Offline, Connecting, Online, Retrying }
 
 public sealed class Session : IAsyncDisposable
 {
+    private const int RecentByteLimit = 96 * 1024;
+    private readonly string encodingName;
     private readonly SemaphoreSlim lifecycle = new(1, 1);
     private readonly TimeSpan[] delays;
     private CancellationTokenSource? lifetime;
@@ -42,6 +44,7 @@ public sealed class Session : IAsyncDisposable
 
     public Session(string encoding, int history, TimeSpan[]? delays = null)
     {
+        encodingName = encoding;
         Encoding = TerminalEncoding.Get(encoding);
         Terminal = new(100, 30, history, encoding);
         Terminal.Reply += response =>
@@ -116,7 +119,7 @@ public sealed class Session : IAsyncDisposable
                     await using var connection = await open(token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     using var link = new Link(connection, Encoding, token);
-                    Terminal.SetEncoding(Encoding.CodePage == 54936 ? "GB18030" : "UTF-8");
+                    Terminal.SetEncoding(encodingName);
                     Interlocked.Increment(ref connectionGeneration);
                     Volatile.Write(ref active, link);
                     onlineSince = Stopwatch.GetTimestamp();
@@ -193,7 +196,7 @@ public sealed class Session : IAsyncDisposable
                 recent.Enqueue(copy);
                 Interlocked.Add(ref received, length);
                 recentBytes += length;
-                while (recentBytes > 96 * 1024) recentBytes -= recent.Dequeue().Length;
+                while (recentBytes > RecentByteLimit) recentBytes -= recent.Dequeue().Length;
             }
             Channel<byte[]>? transfer;
             lock (link.Routing)

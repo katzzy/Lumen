@@ -33,6 +33,7 @@ public partial class MainWindow
             {
                 await RenderWait();
                 await CheckStartTab();
+                CheckTextSearch();
                 if (Icon is not BitmapFrame { PixelWidth: > 0 })
                     throw new InvalidOperationException("The Lumen window icon did not load.");
                 if (AppMark.Source is not DrawingImage { Drawing: DrawingGroup } mark)
@@ -160,6 +161,12 @@ public partial class MainWindow
                 CheckCorners(tools.Template.FindName("MenuSurface", tools) as Border, "PopupCorners");
                 CheckCorners(savedItem.Template.FindName("row", savedItem) as Border, "DetailCorners");
                 CheckLabelAlignment(savedItem, "MenuLabel");
+                foreach (var separator in tools.Items.OfType<Separator>())
+                {
+                    if (separator.Template.FindName("MenuDivider", separator) is not Border divider ||
+                        !ReferenceEquals(divider.Background, FindResource("Edge")))
+                        throw new InvalidOperationException("Menu separators should use the shared dark theme.");
+                }
                 Capture(tools, Path.Combine(output, "session-tools.png"), dpi.PixelsPerInchX);
                 var invoke = (IInvokeProvider)new MenuItemAutomationPeer(savedItem).GetPattern(PatternInterface.Invoke);
                 invoke.Invoke();
@@ -380,6 +387,18 @@ public partial class MainWindow
         { RoutedEvent = System.Windows.Input.TextCompositionManager.TextInputEvent });
     }
 
+    private static void CheckTextSearch()
+    {
+        var terminal = new Terminal(10, 2, 0, "UTF-8");
+        terminal.Feed("好x x\r\nX"u8);
+        if (FindText(terminal, "x", 0, -1, reverse: false) != new TextMatch(0, 2, 2) ||
+            FindText(terminal, "X", 0, 2, reverse: false) != new TextMatch(0, 4, 4) ||
+            FindText(terminal, "x", 1, 0, reverse: false) != new TextMatch(0, 2, 2) ||
+            FindText(terminal, "x", 0, 4, reverse: true) != new TextMatch(0, 2, 2) ||
+            FindText(terminal, "x", 0, 2, reverse: true) != new TextMatch(1, 0, 0))
+            throw new InvalidOperationException("Text search should map matches to terminal cells and wrap in both directions.");
+    }
+
     private static async Task CheckHexMatchExpiry()
     {
         await using var session = new Session("UTF-8", 0);
@@ -512,7 +531,7 @@ public partial class MainWindow
 
     private void CheckDialogTheme(string output, double dpi)
     {
-        var settings = new Form(this, "Session settings", 452);
+        var settings = new FormDialog(this, "Session settings", 452);
         settings.Text("Session _name", "Router console");
         settings.Choice("_Encoding", new[] { "UTF-8", "GB18030" }, "UTF-8");
         settings.Flag("Reconnect automatically", true);
@@ -521,7 +540,7 @@ public partial class MainWindow
         if (settings.Response != Confirmation.Cancel)
             throw new InvalidOperationException("Closing a dialog from its caption changed the result.");
 
-        var confirm = Form.CreateConfirmation(this, "Replace saved session",
+        var confirm = FormDialog.CreateConfirmation(this, "Replace saved session",
             "A saved session named “Router console” already exists.", "Replace", "Open only");
         Check(confirm, "confirmation.png", dialog =>
         {
@@ -535,7 +554,7 @@ public partial class MainWindow
         if (confirm.Response != Confirmation.Alternate)
             throw new InvalidOperationException("The alternative confirmation action did not return its result.");
 
-        void Check(Form dialog, string filename, Action<Form> complete)
+        void Check(FormDialog dialog, string filename, Action<FormDialog> complete)
         {
             Exception? failure = null;
             dialog.ContentRendered += (_, _) =>
@@ -785,8 +804,8 @@ public partial class MainWindow
     {
         var inspect = Dispatcher.InvokeAsync(async () =>
         {
-            Form? editor = null;
-            await Until(() => (editor = OwnedWindows.OfType<Form>().FirstOrDefault(window => window.IsVisible && window.Title == "Session settings")) is not null);
+            FormDialog? editor = null;
+            await Until(() => (editor = OwnedWindows.OfType<FormDialog>().FirstOrDefault(window => window.IsVisible && window.Title == "Session settings")) is not null);
             try
             {
                 await RenderWait();
@@ -802,7 +821,7 @@ public partial class MainWindow
             }
             finally { if (editor?.IsVisible == true) editor.Close(); }
         }, DispatcherPriority.ApplicationIdle).Task.Unwrap();
-        var edited = Form.Edit(this, profile, ["COM3"]);
+        var edited = FormDialog.EditProfile(this, profile, ["COM3"]);
         await inspect;
         if (edited != (profile with { Newline = "CR" }))
             throw new InvalidOperationException("The serial settings form did not preserve the profile when editing the newline.");

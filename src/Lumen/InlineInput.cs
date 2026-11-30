@@ -281,10 +281,90 @@ public partial class MainWindow
     {
         if (tab.Profile.Ssh is not { } endpoint) throw new InvalidOperationException("Select an SSH session first.");
         if (tab.Session.State != SessionState.Offline) throw new InvalidOperationException("Disconnect the SSH session before forgetting its key.");
-        if (Form.Confirm(this, "Forget SSH host key", $"Forget the saved SSH host key for {endpoint.Display}?", "Forget")
+        if (FormDialog.Confirm(this, "Forget SSH host key", $"Forget the saved SSH host key for {endpoint.Display}?", "Forget")
             != Confirmation.Accept)
             return;
         await KnownHosts.ForgetAsync(endpoint);
         tab.Report(tab.Stamp, "SSH host key removed.");
+    }
+
+    private async void TerminalTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (e.Handled || active is not { } tab || e.Text.Length == 0 || char.IsControl(e.Text[0])) return;
+        e.Handled = true;
+        if (InsertPromptText(tab, e.Text)) return;
+        if (tab.IsStart || IsSshConnecting(tab)) return;
+        await Run(() => TerminalSend(e.Text));
+    }
+
+    private async Task TerminalSend(string text)
+    {
+        if (active is not { } tab) return;
+        var stamp = tab.Stamp;
+        try { await tab.Session.SendAsync(tab.Session.Encoding.GetBytes(text)); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { throw new IOException("Send failed. " + ex.Message, ex); }
+        if (tab.Feedback.StartsWith("Send failed.", StringComparison.Ordinal)) tab.Report(stamp, null);
+    }
+
+    private async void TerminalKey(object sender, KeyEventArgs e)
+    {
+        if (active is not { } tab || e.Key is Key.ImeProcessed or Key.DeadCharProcessed or Key.System) return;
+        var modifiers = Keyboard.Modifiers;
+        string? data;
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.C)
+        { e.Handled = true; await Run(Copy); return; }
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.V ||
+            modifiers == ModifierKeys.Shift && e.Key == Key.Insert)
+        { e.Handled = true; await Run(Paste); return; }
+        if ((HasPrompt(tab) || IsSshConnecting(tab)) &&
+            (modifiers == ModifierKeys.Control && e.Key == Key.C || modifiers == ModifierKeys.None &&
+                e.Key is Key.Escape or Key.Enter or Key.Back or Key.Delete or Key.Home or Key.End or Key.Left or Key.Right or Key.Up or Key.Down))
+        {
+            e.Handled = true;
+            await Run(() => PromptKey(tab, e.Key, modifiers));
+            return;
+        }
+        if (tab.IsStart && !HasPrompt(tab)) return;
+        if (modifiers == ModifierKeys.Shift && e.Key is Key.PageDown or Key.PageUp)
+        {
+            Console.ScrollTo(Console.Offset + (e.Key == Key.PageUp ? -Console.VisibleRows : Console.VisibleRows));
+            e.Handled = true;
+            return;
+        }
+        if (modifiers == ModifierKeys.Shift && e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End)
+        { Console.MoveSelection(e.Key); e.Handled = true; return; }
+        if (modifiers == ModifierKeys.Control && e.Key == Key.C && Console.HasSelection)
+        { e.Handled = true; await Run(Copy); return; }
+        if (modifiers == ModifierKeys.Control && e.Key is >= Key.A and <= Key.Z)
+            data = ((char)(e.Key - Key.A + 1)).ToString();
+        else if (modifiers != ModifierKeys.None) return;
+        else if (e.Key == Key.Enter) data = TerminalInput.Ending(tab.Profile.Newline);
+        else
+        {
+            bool application;
+            lock (tab.Session.Terminal.Sync) application = tab.Session.Terminal.ApplicationCursor;
+            data = TerminalInput.Key(e.Key.ToString(), application);
+        }
+        if (data is not null)
+        { e.Handled = true; if (data.Length != 0) await Run(() => TerminalSend(data)); }
+    }
+
+    private Task Copy()
+    {
+        string text = Console.SelectedText();
+        if (text.Length > 0) Clipboard.SetText(text);
+        return Task.CompletedTask;
+    }
+
+    private async Task Paste()
+    {
+        if (active is not { } tab || !Clipboard.ContainsText()) return;
+        var stamp = tab.Stamp;
+        string text = Clipboard.GetText();
+        if (InsertPromptText(tab, text)) return;
+        if (tab.IsStart || IsSshConnecting(tab)) return;
+        var profile = tab.Profile;
+        await tab.Session.PasteAsync(text, TerminalInput.Ending(profile.Newline), profile.PasteDelayMs, profile.Echo);
+        tab.Report(stamp, "Paste sent.");
     }
 }

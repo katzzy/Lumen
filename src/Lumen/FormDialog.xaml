@@ -1,0 +1,17 @@
+<Window x:Class="Lumen.FormDialog" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Style="{StaticResource DialogWindow}" WindowStartupLocation="CenterOwner">
+  <DockPanel>
+    <StackPanel DockPanel.Dock="Bottom" Style="{StaticResource DialogFooter}">
+      <TextBlock x:Name="Error" Style="{StaticResource DialogError}"/>
+      <StackPanel x:Name="Actions" Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="CancelButton" Style="{StaticResource DialogSecondaryButton}" Content="Cancel" IsCancel="True"/>
+        <Button x:Name="AcceptButton" Style="{StaticResource DialogPrimaryButton}" Content="_OK" IsDefault="True" Click="AcceptClick"/>
+      </StackPanel>
+    </StackPanel>
+    <ScrollViewer Style="{StaticResource DialogScrollViewer}">
+      <StackPanel x:Name="Fields" Style="{StaticResource DialogFields}"/>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

@@ -64,8 +64,7 @@ public sealed class TerminalView : FrameworkElement
     {
         session = next;
         hex = showHex;
-        rules = (highlights ?? []).Select(rule => (new Regex(rule.Pattern,
-            RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(20)),
+        rules = (highlights ?? []).Select(rule => (rule.CreateMatcher(),
             BrushFor((Color)ColorConverter.ConvertFromString(rule.Color)))).ToArray();
         anchor = caret = null;
         hexMatch = null;
