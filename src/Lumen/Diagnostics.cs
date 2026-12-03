@@ -6,6 +6,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -18,8 +19,9 @@ public partial class MainWindow
     private bool CheckDiagnostics()
     {
         string[] args = Environment.GetCommandLineArgs();
-        if (args.Length != 3 || args[1] is not ("--smoke" or "--benchmark")) return false;
-        _ = RunDiagnostics(args[1], Path.GetFullPath(args[2]));
+        if (args.Length != 3 || args[1] is not ("--smoke" or "--benchmark" or "--sftp-smoke")) return false;
+        string output = Path.GetFullPath(args[2]);
+        _ = args[1] == "--sftp-smoke" ? RunSftpDiagnostics(output) : RunDiagnostics(args[1], output);
         return true;
     }
 
@@ -152,33 +154,21 @@ public partial class MainWindow
                 await Until(() => contains("Link established") && Console.DrawnRevision == tab.Session.Revision);
                 CheckTitleAlignment();
                 Capture(Path.Combine(output, "dark.png"), dpi.PixelsPerInchX);
-                var tools = SessionToolsMenu(tab);
-                if (tools.Items[0] is not MenuItem { Header: "Saved sessions…" } savedItem ||
-                    tools.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Refresh COM ports")))
-                    throw new InvalidOperationException("Saved sessions is missing from the active session menu.");
-                OpenMenu(ToolsButton, tools);
-                await RenderWait();
-                CheckCorners(tools.Template.FindName("MenuSurface", tools) as Border, "PopupCorners");
-                CheckCorners(savedItem.Template.FindName("row", savedItem) as Border, "DetailCorners");
-                CheckLabelAlignment(savedItem, "MenuLabel");
-                foreach (var separator in tools.Items.OfType<Separator>())
-                {
-                    if (separator.Template.FindName("MenuDivider", separator) is not Border divider ||
-                        !ReferenceEquals(divider.Background, FindResource("Edge")))
-                        throw new InvalidOperationException("Menu separators should use the shared dark theme.");
-                }
-                Capture(tools, Path.Combine(output, "session-tools.png"), dpi.PixelsPerInchX);
-                var invoke = (IInvokeProvider)new MenuItemAutomationPeer(savedItem).GetPattern(PatternInterface.Invoke);
-                invoke.Invoke();
-                await Until(() => !tools.IsOpen && openMenu is { IsOpen: true });
-                if (openMenu!.PlacementTarget != ToolsButton ||
-                    !openMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Reload saved sessions")))
-                    throw new InvalidOperationException("The session menu did not open Saved sessions.");
-                openMenu.IsOpen = false;
+                await CheckSessionCommands(output, dpi.PixelsPerInchX);
                 Width = 450;
-                Height = 530;
+                Height = MinHeight;
                 await RenderWait();
                 CheckTitleAlignment();
+                ShowCommands(tab);
+                await RenderWait();
+                var commandOrigin = CommandsSurface.TranslatePoint(new Point(), Root);
+                if (commandOrigin.X < 0 || commandOrigin.Y + CommandsSurface.ActualHeight > Root.ActualHeight ||
+                    CommandList.Items.Count == 0)
+                    throw new InvalidOperationException("The command panel was clipped in a narrow window.");
+                Capture(Path.Combine(output, "session-commands-narrow.png"), dpi.PixelsPerInchX);
+                CloseCommands();
+                Height = 530;
+                await RenderWait();
                 var narrowTitle = (TextBlock)demoTab.Template.FindName("title", demoTab);
                 var titleMeasure = new TextBlock
                 {
@@ -316,7 +306,7 @@ public partial class MainWindow
                 await Until(() => tab.Session.State == SessionState.Offline);
                 if (tab.Session.State != SessionState.Offline || tabs != 2) throw new InvalidOperationException("Tab lifecycle failed.");
                 File.WriteAllText(Path.Combine(output, "smoke.json"), JsonSerializer.Serialize(new
-                { Passed = true, ActualDpi = dpi.PixelsPerInchX, Checks = "session strip and Start, narrow title bar, Saved sessions, shared dialog styles, serial settings before opening, frame and flow validation, compact serial dialogs, low-height scrolling and fixed actions, same-name save and recovery, SSH password and host-key prompts, GB18030 loopback, Hex matching and expiry, search and transfer progress" }));
+                { Passed = true, ActualDpi = dpi.PixelsPerInchX, Checks = "session strip and Start, recent session ordering, narrow title bar, grouped session commands and keyboard dismissal, Saved sessions, shared dialog styles, collapsed serial settings and live summary, frame and flow validation, low-height scrolling and fixed actions, same-name save and recovery, SSH password and host-key prompts, GB18030 loopback, Hex matching and expiry, terminal search and transfer progress" }));
             }
             else
             {
@@ -397,6 +387,51 @@ public partial class MainWindow
             FindText(terminal, "x", 0, 4, reverse: true) != new TextMatch(0, 2, 2) ||
             FindText(terminal, "x", 0, 2, reverse: true) != new TextMatch(1, 0, 0))
             throw new InvalidOperationException("Text search should map matches to terminal cells and wrap in both directions.");
+    }
+
+    private async Task CheckSessionCommands(string output, double dpi)
+    {
+        ToolsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await RenderWait();
+        if (!CommandsOverlay.IsVisible || !CommandQuery.IsKeyboardFocused ||
+            CommandList.Items.OfType<SessionCommand>().Any(command => command.Label == "Refresh COM ports"))
+            throw new InvalidOperationException("Session commands did not open, focus its search, or filter by connection type.");
+
+        CheckCorners(CommandsSurface, "PopupCorners");
+        Capture(Path.Combine(output, "session-tools.png"), dpi);
+        CommandQuery.Text = "logging";
+        if (CommandList.Items.Count != 3 || CommandList.Items.OfType<SessionCommand>().Any(command => command.Group != "Logging"))
+            throw new InvalidOperationException("Searching by a command group did not return its rows.");
+        Press(Key.Down);
+        if (CommandList.SelectedIndex != 1)
+            throw new InvalidOperationException("The down arrow did not select the next command.");
+        CommandQuery.Text = "no command matches this";
+        if (CommandList.Items.Count != 0 || !NoCommands.IsVisible)
+            throw new InvalidOperationException("An empty search result did not show feedback.");
+        Press(Key.Escape);
+        if (CommandsOverlay.IsVisible)
+            throw new InvalidOperationException("Escape did not dismiss Session commands.");
+
+        ToolsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        CommandQuery.Text = "saved sessions";
+        if (CommandList.SelectedItem is not SessionCommand { Label: "Saved sessions…" })
+            throw new InvalidOperationException("Session commands did not select the filtered entry.");
+        Press(Key.Enter);
+        await Until(() => !CommandsOverlay.IsVisible && openMenu is { IsOpen: true });
+        if (openMenu!.PlacementTarget != ToolsButton ||
+            !openMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Reload saved sessions")))
+            throw new InvalidOperationException("The commands panel did not open Saved sessions.");
+        openMenu.IsOpen = false;
+
+        void Press(Key key)
+        {
+            var source = PresentationSource.FromVisual(CommandQuery)
+                ?? throw new InvalidOperationException("The command search was not connected to the window.");
+            CommandQuery.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key)
+            {
+                RoutedEvent = Keyboard.PreviewKeyDownEvent
+            });
+        }
     }
 
     private static async Task CheckHexMatchExpiry()
@@ -627,12 +662,17 @@ public partial class MainWindow
                 throw new InvalidOperationException("Ordinary save did not ask before replacing a same-name profile.");
             await CloseTab(collisionTab);
 
+            File.Delete(RecentSessionPath());
             saved = [];
             await LoadSaved();
             if (saved.Length != 2 || !saved.Any(profile => profile.Port == testPort && profile.Settings == serial.Settings &&
                     profile.Encoding == serial.Encoding && profile.Newline == serial.Newline && profile.Reconnect == serial.Reconnect) ||
                 !saved.Any(profile => profile.Ssh == new SshEndpoint("example.invalid", 10022, "operator")))
                 throw new InvalidOperationException("Saved session reload did not preserve both connection types.");
+            if (RecentList.Items.Count != 2 || RecentHeading.Text != "Saved sessions")
+                throw new InvalidOperationException("The Start page did not show an initial sample of saved profiles.");
+            await RenderWait();
+            Capture(Path.Combine(output, "start-saved-profiles.png"), dpi);
             StartSavedButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(() => openMenu is { IsOpen: true });
             var menu = openMenu!;
@@ -647,6 +687,9 @@ public partial class MainWindow
             entry.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
             await Until(() => active?.Profile == savedSsh && active.Input.Mode == PromptMode.Password);
             await OpenSavedProfile(savedSsh);
+            if (RecentList.Items[0] is not SavedSessionRow { Profile: var recentSsh } || recentSsh.Id != savedSsh.Id ||
+                RecentHeading.Text != "Recent saved sessions")
+                throw new InvalidOperationException("Opening an existing saved SSH tab did not update recent sessions.");
             if (active?.Input.Mode != PromptMode.Password || Tabs.Items.Count != 1)
                 throw new InvalidOperationException("Opening a saved SSH session did not reuse its tab or show the password prompt.");
             await CloseTab((System.Windows.Controls.TabItem)Tabs.SelectedItem);
@@ -662,6 +705,23 @@ public partial class MainWindow
             if (!ReferenceEquals(active, workspace) || Tabs.Items.Count != openTabs ||
                 workspace.Profile.Settings.Baud != 19200)
                 throw new InvalidOperationException("A saved serial session opened a duplicate tab after its live configuration changed.");
+            recentSessions = [];
+            await LoadSaved();
+            if (RecentList.Items.OfType<SavedSessionRow>().Select(row => row.Profile.Id)
+                .SequenceEqual([workspace.SavedProfileId, savedSsh.Id]) == false)
+                throw new InvalidOperationException("Recent sessions did not preserve their order after loading from disk.");
+
+            ShowStart();
+            var startItem = Tabs.SelectedItem;
+            await RenderWait();
+            var row = (ContentPresenter)RecentList.ItemContainerGenerator.ContainerFromIndex(0);
+            if (VisualTreeHelper.GetChild(row, 0) is not Border { Child: Button recentButton })
+                throw new InvalidOperationException("The recent session did not render an accessible action.");
+            recentButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => ReferenceEquals(active, workspace));
+            if (VisibleSessionTabs().Count() != openTabs)
+                throw new InvalidOperationException("The recent session shortcut opened a duplicate tab.");
+            Tabs.Items.Remove(startItem);
 
             string good = await File.ReadAllTextAsync(temporary);
             string invalid = JsonSerializer.Serialize(saved.Append(new SessionProfile("Broken", Highlights: [new("[", "#FFFFFF")])));
@@ -713,11 +773,18 @@ public partial class MainWindow
         }
         finally
         {
+            await profileGate.WaitAsync();
+            profileGate.Release();
+            string recentPath = RecentSessionPath();
             storePath = null;
             savedLoadFailed = false;
             saved = [];
+            recentSessions = [];
+            UpdateStartProfiles();
             if (File.Exists(temporary)) File.Delete(temporary);
             if (File.Exists(temporary + ".lock")) File.Delete(temporary + ".lock");
+            File.Delete(recentPath);
+            File.Delete(recentPath + ".lock");
         }
 
         SessionProfile CaptureDraft(bool ssh, string name)
@@ -729,6 +796,10 @@ public partial class MainWindow
                 try
                 {
                     var nameField = dialog.ProfileName;
+                    if (!dialog.AvailablePorts.IsKeyboardFocused || dialog.AdvancedSerial.IsExpanded ||
+                        dialog.SerialSummary.Text != "8N1 · UTF-8 · CRLF")
+                        throw new InvalidOperationException("The serial form did not prioritize the COM port and show its default summary.");
+                    nameField.Focus();
                     CheckCorners(nameField.Template.FindName("field", nameField) as Border, "ControlCorners");
                     CheckCorners(dialog.SerialType.Template.FindName("chip", dialog.SerialType) as Border, "ControlCorners");
                     var caret = nameField.GetRectFromCharacterIndex(0);
@@ -736,7 +807,11 @@ public partial class MainWindow
                         Math.Abs(caret.Left - nameField.Padding.Left) > 4 ||
                         nameField.CaretIndex != 0 || nameField.Tag is not null)
                         throw new InvalidOperationException("The empty session-name caret is not centered at the start of the input.");
-                    if (!ssh) Capture(DialogSurface(dialog), Path.Combine(output, "new-session-caret.png"), dpi);
+                    if (!ssh)
+                    {
+                        Capture(DialogSurface(dialog), Path.Combine(output, "new-session-caret.png"), dpi);
+                        Capture(DialogSurface(dialog), Path.Combine(output, "new-serial-compact.png"), dpi);
+                    }
                     dialog.ProfileName.Text = name;
                     dialog.SaveSession.IsChecked = true;
                     if (ssh)
@@ -763,9 +838,11 @@ public partial class MainWindow
                         line.Newline.SelectedItem = "LF";
                         line.Stop.SelectedValue = StopBits.OneAndHalf;
                         dialog.OpenButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                        if (!dialog.IsVisible || !dialog.Error.Text.Contains("require 5 data bits"))
+                        if (!dialog.IsVisible || !dialog.AdvancedSerial.IsExpanded || !dialog.Error.Text.Contains("require 5 data bits"))
                             throw new InvalidOperationException("New session did not reject an invalid serial frame.");
                         line.Stop.SelectedValue = StopBits.Two;
+                        if (dialog.SerialSummary.Text != "7E2 · GB18030 · LF")
+                            throw new InvalidOperationException("The serial summary did not follow the current options.");
                         dialog.Error.Text = "";
                     }
                     dialog.UpdateLayout();

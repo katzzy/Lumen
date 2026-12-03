@@ -214,7 +214,7 @@ public partial class MainWindow
             tab.Report(tab.Stamp, null);
             await tab.Session.StartAsync(token => SshConnection.OpenAsync(endpoint, password, tab.Session.Viewport,
                 (key, cancellation) => keyStore.VerifyAsync(endpoint, key, (hostKey, stop) => AskHostTrust(tab, hostKey, stop), cancellation),
-                token), reconnect: false, onStopped: () => CryptographicOperations.ZeroMemory(password));
+                token, enableSftp: true), reconnect: false, onStopped: () => CryptographicOperations.ZeroMemory(password));
         }
         catch
         {

@@ -11,11 +11,19 @@ public sealed class SshConnection : IConnection, IPtyConnection
     private readonly SshClient client;
     private readonly ShellStream shell;
     private readonly Channel<bool> readable = Channel.CreateBounded<bool>(1);
+    private readonly CancellationTokenSource lifetime;
+    private readonly Task<SftpFiles>? files;
+    public CancellationToken ClosedToken { get; }
 
-    private SshConnection(SshClient client, ShellStream shell)
+    private SshConnection(SshClient client, ShellStream shell, CancellationToken token,
+        SshEndpoint endpoint, SshHostKey? hostKey, byte[]? sftpPassword)
     {
         this.client = client;
         this.shell = shell;
+        lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        ClosedToken = lifetime.Token;
+        if (sftpPassword is not null && hostKey is { } key)
+            files = Task.Run(() => SftpFiles.ConnectAsync(endpoint, key, sftpPassword, ClosedToken));
         shell.DataReceived += DataReceived;
         shell.Closed += Closed;
         client.ErrorOccurred += Failed;
@@ -23,13 +31,14 @@ public sealed class SshConnection : IConnection, IPtyConnection
     }
 
     public static async ValueTask<IConnection> OpenAsync(SshEndpoint endpoint, byte[] password,
-        TerminalSize size, Func<SshHostKey, CancellationToken, Task> verify, CancellationToken token)
+        TerminalSize size, Func<SshHostKey, CancellationToken, Task> verify, CancellationToken token, bool enableSftp = false)
     {
         using var openDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         openDeadline.CancelAfter(TimeSpan.FromSeconds(60));
         var opening = openDeadline.Token;
         SshClient? client = null;
         PasswordAuthenticationMethod? auth = null;
+        byte[]? sftpPassword = null;
         try
         {
             endpoint.Validate();
@@ -58,7 +67,11 @@ public sealed class SshConnection : IConnection, IPtyConnection
             client.HostKeyReceived += VerifyKey;
             try
             {
-                try { await client.ConnectAsync(opening).ConfigureAwait(false); }
+                try
+                {
+                    await client.ConnectAsync(opening).ConfigureAwait(false);
+                    if (enableSftp && acceptedKey is not null) sftpPassword = password.ToArray();
+                }
                 catch (Exception) when (Volatile.Read(ref trustFailure) is not null)
                 {
                     opening.ThrowIfCancellationRequested();
@@ -83,7 +96,9 @@ public sealed class SshConnection : IConnection, IPtyConnection
                     shell.Dispose();
                     opening.ThrowIfCancellationRequested();
                 }
-                return new SshConnection(client, shell);
+                var connection = new SshConnection(client, shell, token, endpoint, acceptedKey, sftpPassword);
+                sftpPassword = null;
+                return connection;
             }
             finally
             {
@@ -105,6 +120,16 @@ public sealed class SshConnection : IConnection, IPtyConnection
                 throw new TimeoutException("SSH connection or host key confirmation timed out.", ex);
             throw;
         }
+        finally
+        {
+            if (sftpPassword is not null) CryptographicOperations.ZeroMemory(sftpPassword);
+        }
+    }
+
+    public Task<SftpFiles> GetSftpAsync(CancellationToken token)
+    {
+        ClosedToken.ThrowIfCancellationRequested();
+        return (files ?? throw new InvalidOperationException("SFTP is unavailable for this connection.")).WaitAsync(token);
     }
 
     private void DataReceived(object? sender, ShellDataEventArgs args) => readable.Writer.TryWrite(true);
@@ -136,14 +161,31 @@ public sealed class SshConnection : IConnection, IPtyConnection
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         shell.DataReceived -= DataReceived;
         shell.Closed -= Closed;
         client.ErrorOccurred -= Failed;
         readable.Writer.TryComplete();
-        try { client.Dispose(); }
-        finally { shell.Dispose(); }
-        return ValueTask.CompletedTask;
+        try
+        {
+            await lifetime.CancelAsync().ConfigureAwait(false);
+            try { client.Dispose(); }
+            finally { shell.Dispose(); }
+        }
+        finally
+        {
+            try
+            {
+                if (files is not null)
+                {
+                    SftpFiles? remote = null;
+                    try { remote = await files.ConfigureAwait(false); }
+                    catch { /* The files window reports SFTP connection failures. */ }
+                    remote?.Dispose();
+                }
+            }
+            finally { lifetime.Dispose(); }
+        }
     }
 }

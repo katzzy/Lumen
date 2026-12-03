@@ -63,6 +63,7 @@ public partial class MainWindow
     private void TabSelected(object sender, SelectionChangedEventArgs e)
     {
         if (!ReferenceEquals(e.Source, Tabs) || Tabs.SelectedItem is not TabItem { Tag: Workspace next }) return;
+        CloseCommands(restoreFocus: false);
         if (active is { } old)
         {
             if (old.Input.Mode == PromptMode.Password) old.Input.Reset(PromptMode.Password);

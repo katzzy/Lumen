@@ -30,13 +30,15 @@
     <Setter Property="Height" Value="32"/>
     <Setter Property="Padding" Value="11,0"/>
     <Setter Property="Margin" Value="0,0,5,0"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Button">
           <Border x:Name="shell" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                   BorderThickness="1" CornerRadius="{StaticResource ControlCorners}" Padding="{TemplateBinding Padding}">
-            <ContentPresenter x:Name="ButtonLabel" VerticalAlignment="Center" HorizontalAlignment="Center" RecognizesAccessKey="True"
+            <ContentPresenter x:Name="ButtonLabel" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" RecognizesAccessKey="True"
                               TextElement.Foreground="{TemplateBinding Foreground}"/>
           </Border>
           <ControlTemplate.Triggers>
@@ -67,6 +69,12 @@
     <Style.Triggers>
       <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{StaticResource Raised}"/><Setter Property="Foreground" Value="{StaticResource Ink}"/></Trigger>
     </Style.Triggers>
+  </Style>
+  <Style x:Key="SessionRowButton" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+    <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    <Setter Property="Height" Value="44"/>
+    <Setter Property="Padding" Value="5,0"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
   </Style>
   <Style x:Key="DialogSecondaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
     <Setter Property="MinWidth" Value="88"/>

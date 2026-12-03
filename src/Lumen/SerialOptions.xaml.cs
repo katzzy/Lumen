@@ -53,6 +53,9 @@ internal partial class SerialOptions : UserControl
         Newline = (string)Newline.SelectedItem
     };
 
+    public string Summary => $"{DataBits.SelectedItem}{ParityChoice.SelectedItem?.ToString()?[0]}{Stop.SelectedItem} · " +
+        $"{EncodingChoice.SelectedItem} · {Newline.SelectedItem}";
+
     public static int ParseBaud(string text) =>
         int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value)
             ? value : throw new FormatException("Enter a valid baud rate.");

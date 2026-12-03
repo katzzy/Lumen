@@ -17,9 +17,9 @@ Windows 系统要求见 [Microsoft 的 .NET 支持矩阵](https://learn.microsof
 
 ## 快速开始
 
-1. 点击 **+** 或按 **Ctrl+T** 新建串口或 SSH 会话。勾选 **Save for later** 后可从 **Saved sessions** 再次打开。点击 Lumen 图标返回启动页。
-2. 使用串口时，选择 COM 口，并在打开前设置波特率、数据位、校验、停止位、流控、DTR/RTS、编码、换行和自动重连。
-3. 使用 SSH 时，输入主机、端口和用户名。也可从 **… → Open SSH in terminal** 输入 `ssh user@host` 或 `ssh -p 10022 user@host`。首次连接时，先核对 SHA-256 主机密钥指纹再接受。已知主机密钥保存在会话配置旁的 `ssh-hosts.json`。保存的会话可复用地址与用户名，每次连接时输入密码。
+1. 点击 **+** 或按 **Ctrl+T** 新建串口或 SSH 会话。勾选 **Save for later** 后可从 **Saved sessions** 再次打开。点击 Lumen 图标返回启动页，可直接打开最近使用的已保存会话。
+2. 使用串口时，先选择 COM 口和波特率。展开 **Advanced serial settings**，可在连接前调整数据位、校验、停止位、流控、DTR/RTS、编码、换行和自动重连。
+3. 使用 SSH 时，输入主机、端口和用户名。也可从 **Session commands** 选择 **Open SSH in terminal**，再输入 `ssh user@host` 或 `ssh -p 10022 user@host`。首次连接时，先核对 SHA-256 主机密钥指纹再接受。已知主机密钥保存在会话配置旁的 `ssh-hosts.json`。保存的会话可复用地址与用户名，每次连接时输入密码。
 4. 在启动页选择 **Try the memory demo**，即可用内存回环试用终端。
 
 | 快捷键 | 操作 |
@@ -31,6 +31,8 @@ Windows 系统要求见 [Microsoft 的 .NET 支持矩阵](https://learn.microsof
 
 ## 终端功能
 
+SSH 连接成功后，点击标题栏的文件夹图标，或从 **Session commands** 中选择 **Remote files (SFTP)**。左右两栏分别浏览本机和服务器目录，选中文件后点击 **Upload** 或 **Download**，即可传到另一栏的当前目录。远程栏还支持新建文件夹、重命名，以及删除文件或空文件夹。SSH 断开时文件窗口会关闭，整个流程只需输入一次登录密码。
+
 - **串口与 VT 终端**支持 UTF-8、GB18030、VT 光标控制、颜色和备用屏。会话菜单提供在线波特率调整、DTR/RTS 控制、DSR 查看和 250 ms Break。
 - **Hex 视图**可查看最近缓冲的原始字节，上限为 96 KiB。通过 **Send hex bytes in terminal** 可发送 `00 FF 1A 0D` 等字节序列。
 - **自动化**包括快捷命令、行高亮、限速粘贴、原始或 UTF-8 接收日志，以及支持 `send`、`hex`、`wait` 和 `expect` 的脚本。
@@ -38,6 +40,8 @@ Windows 系统要求见 [Microsoft 的 .NET 支持矩阵](https://learn.microsof
 - **Saved sessions** 支持导入和导出 JSON。导入项会替换同名的现有配置。
 
 ### 会话操作
+
+点击标题栏的滑杆图标打开 **Session commands**。输入文字可按命令或分组筛选，用方向键选择结果，按 Enter 执行，按 Esc 关闭。
 
 - 右键标签页，选择 **Session settings** 可编辑已断开的会话。**Disconnect** 会停止连接和重试。自动重连按 1、2、4、8、15、30 秒退避，稳定在线 10 秒后重置。
 - **Lock session** 阻止发送和发起新传输，仍可搜索和复制。正在运行的传输可从进度栏取消。

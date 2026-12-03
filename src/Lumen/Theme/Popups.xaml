@@ -33,6 +33,44 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <Style x:Key="CommandList" TargetType="ListBox">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+    <Setter Property="ItemContainerStyle">
+      <Setter.Value>
+        <Style TargetType="ListBoxItem">
+          <Setter Property="AutomationProperties.Name" Value="{Binding Label}"/>
+          <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="ListBoxItem">
+                <Border x:Name="CommandRow" CornerRadius="{StaticResource DetailCorners}" BorderThickness="1"
+                        BorderBrush="Transparent" Background="Transparent" Padding="6,4">
+                  <ContentPresenter VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="CommandRow" Property="Background" Value="{StaticResource Raised}"/>
+                  </Trigger>
+                  <Trigger Property="IsSelected" Value="True">
+                    <Setter TargetName="CommandRow" Property="Background" Value="{StaticResource AccentSoft}"/>
+                    <Setter TargetName="CommandRow" Property="BorderBrush" Value="{StaticResource Pressed}"/>
+                  </Trigger>
+                  <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="CommandRow" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Style>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style TargetType="MenuItem">
     <Setter Property="Padding" Value="10,4"/>
     <Setter Property="MinHeight" Value="30"/>

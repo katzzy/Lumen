@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using Lumen.Core;
 using Lumen.Serial;
 
@@ -19,17 +20,26 @@ internal partial class SessionDialog : Window
         MaxHeight = Math.Min(SystemParameters.WorkArea.Height - 40, 760);
         AvailablePorts.ItemsSource = ports.Append(OtherPort).ToArray();
         AvailablePorts.SelectedIndex = 0;
-        Loaded += (_, _) => ProfileName.Focus();
+        LineOptions.AddHandler(Selector.SelectionChangedEvent, new SelectionChangedEventHandler((_, _) => UpdateSerialSummary()));
+        UpdateSerialSummary();
+        Loaded += (_, _) =>
+        {
+            if (ManualPort.IsVisible) ManualPort.Focus();
+            else AvailablePorts.Focus();
+        };
     }
 
     private void TypeChanged(object sender, RoutedEventArgs e)
     {
-        if (SshFields is null || SerialFields is null) return;
+        if (AdvancedSerial is null) return;
         bool ssh = SshType.IsChecked == true;
         SshFields.Visibility = ssh ? Visibility.Visible : Visibility.Collapsed;
         SerialFields.Visibility = ssh ? Visibility.Collapsed : Visibility.Visible;
+        AdvancedSerial.Visibility = SerialFields.Visibility;
         Error.Text = "";
     }
+
+    private void UpdateSerialSummary() => SerialSummary.Text = LineOptions.Summary;
 
     private void PortChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -43,7 +53,7 @@ internal partial class SessionDialog : Window
         {
             string name = ProfileName.Text.Trim();
             var profile = SshType.IsChecked == true ? ReadSshProfile(name) : ReadSerialProfile(name);
-            profile.Validate();
+            ValidateProfile(profile);
             Profile = profile;
             DialogResult = true;
         }
@@ -75,5 +85,15 @@ internal partial class SessionDialog : Window
         int baud = SerialOptions.ParseBaud(Baud.Text);
         var profile = new SessionProfile(name.Length > 0 ? name : $"{device} · {baud}", device);
         return LineOptions.ApplyTo(profile, baud);
+    }
+
+    private void ValidateProfile(SessionProfile profile)
+    {
+        try { profile.Validate(); }
+        catch (ArgumentException) when (profile.Ssh is null && profile.Settings.Baud is >= 1 and <= 16_000_000)
+        {
+            AdvancedSerial.IsExpanded = true;
+            throw;
+        }
     }
 }

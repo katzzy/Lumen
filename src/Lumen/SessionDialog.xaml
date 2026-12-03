@@ -20,8 +20,6 @@
           <RadioButton x:Name="SshType" GroupName="Transport" Content="SS_H" Style="{StaticResource ConnectionTypeCard}"
                        Margin="4,0,0,0" Checked="TypeChanged"/>
         </UniformGrid>
-        <Label Content="Session _name (optional)" Target="{Binding ElementName=ProfileName}"/>
-        <TextBox x:Name="ProfileName" AutomationProperties.Name="Session name (optional)" Margin="0,0,0,10"/>
         <StackPanel x:Name="SerialFields">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="108"/></Grid.ColumnDefinitions>
@@ -35,7 +33,6 @@
               <TextBox x:Name="Baud" Text="115200" AutomationProperties.Name="Baud rate"/>
             </StackPanel>
           </Grid>
-          <local:SerialOptions x:Name="LineOptions" Margin="0,16,0,0"/>
         </StackPanel>
         <Grid x:Name="SshFields" Visibility="Collapsed">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="108"/></Grid.ColumnDefinitions>
@@ -53,6 +50,18 @@
             <TextBox x:Name="UserName" AutomationProperties.Name="SSH username"/>
           </StackPanel>
         </Grid>
+        <Label Content="Session _name (optional)" Target="{Binding ElementName=ProfileName}" Margin="0,12,0,0"/>
+        <TextBox x:Name="ProfileName" AutomationProperties.Name="Session name (optional)"/>
+        <Expander x:Name="AdvancedSerial" Style="{StaticResource FormExpander}" Margin="0,14,0,0"
+                  AutomationProperties.Name="Advanced serial settings">
+          <Expander.Header>
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="Advanced serial settings" VerticalAlignment="Center"/>
+              <TextBlock x:Name="SerialSummary" Foreground="{StaticResource Muted}" Margin="12,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Expander.Header>
+          <local:SerialOptions x:Name="LineOptions" Margin="0,12,0,0"/>
+        </Expander>
       </StackPanel>
     </ScrollViewer>
   </DockPanel>

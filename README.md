@@ -17,9 +17,9 @@ For Windows version requirements, see [Microsoft's .NET support matrix](https://
 
 ## Quick start
 
-1. Click **+** or press **Ctrl+T** to open a serial or SSH session. Choose **Save for later** to reuse it from **Saved sessions**. The Lumen icon returns to the start screen.
-2. For serial, choose a COM port and configure the baud rate, framing, flow control, DTR/RTS, encoding, newline, and reconnect behavior before opening.
-3. For SSH, enter the host, port, and username. You can also use **… → Open SSH in terminal** and enter `ssh user@host` or `ssh -p 10022 user@host`. Compare the displayed SHA-256 host key fingerprint with the server's fingerprint before accepting it. Known host keys are stored in `ssh-hosts.json` next to the session profiles. Save a profile to reuse the endpoint and username. Enter the password at each connection.
+1. Click **+** or press **Ctrl+T** to open a serial or SSH session. Choose **Save for later** to reuse it from **Saved sessions**. The Lumen icon returns to the start screen, where you can reopen recent saved sessions directly.
+2. For serial, choose a COM port and baud rate. Expand **Advanced serial settings** to change framing, flow control, DTR/RTS, encoding, newline, and reconnect behavior before opening.
+3. For SSH, enter the host, port, and username. You can also choose **Open SSH in terminal** from **Session commands** and enter `ssh user@host` or `ssh -p 10022 user@host`. Compare the displayed SHA-256 host key fingerprint with the server's fingerprint before accepting it. Known host keys are stored in `ssh-hosts.json` next to the session profiles. Save a profile to reuse the endpoint and username. Enter the password at each connection.
 4. Select **Try the memory demo** on the start screen to try the terminal with an in-memory loopback.
 
 | Shortcut | Action |
@@ -31,6 +31,8 @@ For Windows version requirements, see [Microsoft's .NET support matrix](https://
 
 ## Terminal features
 
+Once an SSH session is connected, click the folder icon in the title bar or choose **Remote files (SFTP)** from **Session commands**. Browse local and remote folders side by side. Select a file and click **Upload** or **Download** to transfer it to the other pane's current folder. The remote pane also supports creating folders, renaming items, and deleting files or empty folders. The browser closes when its SSH session disconnects. One login supplies both SSH and SFTP authentication.
+
 - **Serial and VT terminal** supports UTF-8 and GB18030, VT cursor controls, colors, and alternate screens. The session menu includes live baud-rate changes, DTR/RTS controls, DSR monitoring, and a 250 ms Break.
 - **Hex view** displays the most recent buffered raw bytes, up to 96 KiB. **Send hex bytes in terminal** accepts sequences such as `00 FF 1A 0D`.
 - **Automation** includes quick commands, line highlighting, paced paste, raw and UTF-8 receive logs, and scripts with `send`, `hex`, `wait`, and `expect`.
@@ -38,6 +40,8 @@ For Windows version requirements, see [Microsoft's .NET support matrix](https://
 - **Saved sessions** supports JSON import and export. An imported profile replaces an existing profile with the same name.
 
 ### Session operations
+
+Open **Session commands** with the sliders icon in the title bar. Type to filter by command or group, use the arrow keys to select a result, and press Enter to run it or Esc to close the panel.
 
 - Open **Session settings** from the tab's context menu to edit a disconnected session. **Disconnect** stops the connection and automatic retries. Automatic reconnect uses delays of 1, 2, 4, 8, 15, and 30 seconds, resetting after 10 seconds online.
 - **Lock session** blocks sending and starting new transfers. Search and copy remain available. Use the transfer progress bar to cancel a transfer.

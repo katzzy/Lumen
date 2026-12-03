@@ -50,6 +50,7 @@ public partial class MainWindow
     {
         if (active is not { } tab || closing) return;
         if (Console.UpdateViewport(force)) SyncScroll();
+        UpdateRemoteFilesButton(tab);
         var session = tab.Session;
         var state = session.State;
         long received = session.Received;
@@ -91,12 +92,12 @@ public partial class MainWindow
         {
             var settings = profile.Settings;
             string stop = settings.StopBits switch { StopBits.OneAndHalf => "1.5", StopBits.Two => "2", _ => "1" };
-            target += $"  /  {settings.Baud} baud · {settings.DataBits}{settings.Parity.ToString()[0]}{stop}";
+            target += $" · {settings.Baud} baud · {settings.DataBits}{settings.Parity.ToString()[0]}{stop}";
         }
-        string status = state == SessionState.Online ? $"{target}  /  {profile.Encoding}" :
-            target.Length == 0 ? state.ToString() : $"{state}  /  {target}";
-        if (hex) status += "  /  Hex";
-        if (locked) status += "  /  Locked";
+        string status = state == SessionState.Online ? $"Connected · {target} · {profile.Encoding}" :
+            target.Length == 0 ? state.ToString() : $"{state} · {target}";
+        if (hex) status += " · Hex";
+        if (locked) status += " · Locked";
         string details = string.Join("   ·   ", new[] { detail, feedback, logError }
             .Where(x => !string.IsNullOrWhiteSpace(x)));
         string message = details.Length == 0 ? status : status + "   ·   " + details;

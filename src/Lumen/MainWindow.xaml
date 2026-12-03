@@ -92,10 +92,15 @@
       </StackPanel>
       <Button x:Name="ToolsButton" DockPanel.Dock="Right" Style="{StaticResource CaptionButton}" Width="32" Height="30"
               VerticalAlignment="Center" Click="ToolsClick" Margin="0,0,6,0"
-              ToolTip="Session menu" AutomationProperties.Name="Session menu"
+              ToolTip="Session commands" AutomationProperties.Name="Session commands"
               shell:WindowChrome.IsHitTestVisibleInChrome="True">
-        <Path Style="{StaticResource CaptionGlyph}" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-              Data="M 3,8 H 3.2 M 8,8 H 8.2 M 13,8 H 13.2"/>
+        <Path Style="{StaticResource CaptionGlyph}" StrokeThickness="1.25" Data="{StaticResource SessionCommandsIcon}"/>
+      </Button>
+      <Button x:Name="RemoteFilesButton" DockPanel.Dock="Right" Style="{StaticResource CaptionButton}" Width="32" Height="30"
+              VerticalAlignment="Center" Margin="0,0,4,0" Visibility="Collapsed" Click="RemoteFilesClick"
+              ToolTip="Remote files (SFTP)" AutomationProperties.Name="Remote files (SFTP)"
+              shell:WindowChrome.IsHitTestVisibleInChrome="True">
+        <Path Style="{StaticResource CaptionGlyph}" StrokeThickness="1.25" Data="{StaticResource FolderIcon}"/>
       </Button>
       <Button x:Name="HomeButton" DockPanel.Dock="Left" Style="{StaticResource CaptionButton}"
               Width="32" Height="32" Margin="0,0,6,0" VerticalAlignment="Center" Click="HomeClick"
@@ -134,17 +139,45 @@
             <local:TerminalView x:Name="Console" Margin="6,7,6,0" AutomationProperties.Name="Terminal output" />
             <ScrollBar x:Name="Scroll" HorizontalAlignment="Right" Width="11" Margin="0,3,3,3" Minimum="0"
                        ValueChanged="ScrollChanged" AutomationProperties.Name="Terminal scrollback"/>
-            <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20" MaxWidth="420">
-              <TextBlock Text="Start a session" FontSize="26" FontWeight="SemiBold"/>
-              <TextBlock Text="Connect to a serial device or SSH host." TextWrapping="Wrap"
-                         Margin="0,7,0,20" Foreground="{StaticResource Muted}"/>
-              <UniformGrid Columns="2" HorizontalAlignment="Left">
-                <Button x:Name="StartNewButton" Style="{StaticResource PrimaryButton}" Content="New session" Click="NewClick" Margin="0,0,4,0"/>
-                <Button x:Name="StartSavedButton" Content="Saved sessions" Click="ProfilesClick" Margin="4,0,0,0"/>
-              </UniformGrid>
-              <Button x:Name="DemoButton" Style="{StaticResource QuietButton}" Content="Try the memory demo" Click="DemoClick"
-                      AutomationProperties.Name="Demo" HorizontalAlignment="Left" Height="28" Margin="0,7,0,0" Padding="8,0"/>
-            </StackPanel>
+            <ScrollViewer x:Name="EmptyState" HorizontalAlignment="Center" Width="384" MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Grid}}"
+                          VerticalAlignment="Center" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+              <StackPanel Margin="18,16">
+                <TextBlock Text="Start a session" FontSize="26" FontWeight="SemiBold"/>
+                <UniformGrid Columns="2" HorizontalAlignment="Left" Margin="0,14,0,0">
+                  <Button x:Name="StartNewButton" Style="{StaticResource PrimaryButton}" Content="New session" Click="NewClick" Margin="0,0,4,0"/>
+                  <Button x:Name="StartSavedButton" Content="Saved sessions" Click="ProfilesClick" Margin="4,0,0,0"/>
+                </UniformGrid>
+                <StackPanel x:Name="RecentSessions" Visibility="Collapsed" Margin="0,16,0,0">
+                  <TextBlock x:Name="RecentHeading" Text="Recent saved sessions" Foreground="{StaticResource Muted}" Margin="0,0,0,5"/>
+                  <ItemsControl x:Name="RecentList">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0">
+                          <Button Style="{StaticResource SessionRowButton}" Tag="{Binding Profile}" Click="RecentSessionClick"
+                                  AutomationProperties.Name="{Binding AccessibleName}" ToolTip="{Binding Description}">
+                            <Grid>
+                              <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="22"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="18"/>
+                              </Grid.ColumnDefinitions>
+                              <Path Style="{StaticResource IconStroke}" Data="{Binding Icon}" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                              <StackPanel Grid.Column="1">
+                                <TextBlock Text="{Binding Profile.Name}" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Description}" Foreground="{StaticResource Muted}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                              </StackPanel>
+                              <Path Grid.Column="2" Style="{StaticResource IconStroke}" Data="M 5,11 L 11,5 M 6,5 H 11 V 10" VerticalAlignment="Center"/>
+                            </Grid>
+                          </Button>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+                <Button x:Name="DemoButton" Style="{StaticResource QuietButton}" Content="Try the memory demo" Click="DemoClick"
+                        AutomationProperties.Name="Demo" HorizontalAlignment="Left" Height="28" Margin="0,9,0,0" Padding="3,0"/>
+              </StackPanel>
+            </ScrollViewer>
           </Grid>
           <Border x:Name="SearchPanel" Style="{StaticResource PopupSurface}" Padding="6"
                   HorizontalAlignment="Right" VerticalAlignment="Top" Width="332" Margin="0,12,20,0" Visibility="Collapsed">
@@ -186,5 +219,51 @@
         </Border>
       </Grid>
     </Border>
+    <Grid x:Name="CommandsOverlay" Grid.Row="1" Visibility="Collapsed">
+      <Border Background="Transparent" MouseLeftButtonDown="DismissCommands"/>
+      <Border x:Name="CommandsSurface" Style="{StaticResource PopupSurface}" Width="350" MaxHeight="440"
+              Padding="12,9,12,10" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,0,12,8"
+              KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="CommandsKey"
+              AutomationProperties.Name="Session commands">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <DockPanel Margin="0,0,0,5">
+            <Button DockPanel.Dock="Right" Style="{StaticResource CaptionButton}" Width="32" Height="30"
+                    Click="DismissCommands" AutomationProperties.Name="Close session commands" ToolTip="Close">
+              <Path Style="{StaticResource CaptionGlyph}" Data="{StaticResource CloseIcon}"/>
+            </Button>
+            <TextBlock Text="Session commands" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          </DockPanel>
+          <TextBox x:Name="CommandQuery" Grid.Row="1" Tag="Find a command…" Margin="0,0,0,6"
+                   TextChanged="CommandQueryChanged" AutomationProperties.Name="Find a command"/>
+          <ListBox x:Name="CommandList" Grid.Row="2" Style="{StaticResource CommandList}"
+                   AutomationProperties.Name="Available commands" PreviewMouseLeftButtonUp="CommandClicked">
+            <ListBox.GroupStyle>
+              <GroupStyle>
+                <GroupStyle.HeaderTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Name}" Foreground="{StaticResource Muted}" FontSize="12" Margin="7,8,0,3"/>
+                  </DataTemplate>
+                </GroupStyle.HeaderTemplate>
+              </GroupStyle>
+            </ListBox.GroupStyle>
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Right" Text="{Binding Shortcut}" Foreground="{StaticResource Muted}" Margin="8,0,0,0"/>
+                  <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <TextBlock x:Name="NoCommands" Grid.Row="2" Text="No matching commands" Visibility="Collapsed"
+                     Foreground="{StaticResource Muted}" AutomationProperties.LiveSetting="Polite" Margin="7,10,0,5"/>
+        </Grid>
+      </Border>
+    </Grid>
   </Grid>
 </Window>

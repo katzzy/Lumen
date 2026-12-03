@@ -36,6 +36,7 @@ public partial class MainWindow : Window
         public int HistoryPosition;
         public CancellationTokenSource? Transfer, Script;
         public TransferProgress? Progress;
+        public SftpWindow? Files;
         public long SearchRow = -1;
         public int SearchColumn = -1;
         public string SearchQuery = "";
@@ -47,6 +48,7 @@ public partial class MainWindow : Window
             Transfer?.Cancel();
             Script?.Cancel();
             Input.Reset();
+            Files?.Close();
         }
     }
 
@@ -108,6 +110,7 @@ public partial class MainWindow : Window
             tabLayoutRequested = false;
             double room = Math.Floor(TitleBar.ActualWidth - CaptionControls.ActualWidth - ToolsButton.ActualWidth -
                 ToolsButton.Margin.Right - HomeButton.ActualWidth - HomeButton.Margin.Right - NewButton.ActualWidth);
+            if (RemoteFilesButton.IsVisible) room -= RemoteFilesButton.ActualWidth + RemoteFilesButton.Margin.Right;
             var items = VisibleSessionTabs().ToArray();
             if (items.Length == 0) return;
             const double maxWidth = 220;
@@ -174,8 +177,8 @@ public partial class MainWindow : Window
             return;
         }
         if (Keyboard.Modifiers != ModifierKeys.Control) return;
-        if (e.Key == Key.F) { OpenFind(); e.Handled = true; }
-        if (e.Key == Key.T) { NewClick(this, e); e.Handled = true; }
+        if (e.Key == Key.F) { CloseCommands(); OpenFind(); e.Handled = true; }
+        if (e.Key == Key.T) { CloseCommands(); NewClick(this, e); e.Handled = true; }
         if (e.Key == Key.W && Tabs.SelectedItem is TabItem item)
         {
             _ = Run(() => CloseTab(item));

@@ -54,7 +54,10 @@ public partial class MainWindow
         {
             if (save) await SaveProfile(tab, replacement);
             if (!closing && Tabs.Items.OfType<TabItem>().Any(existing => ReferenceEquals(existing.Tag, tab)))
+            {
                 await Connect(tab);
+                if (save) await RememberSavedSession(tab.SavedProfileId);
+            }
         }
         catch (Exception ex) { tab.Report(tab.Stamp, ex.Message); }
         Refresh(force: true);
@@ -67,12 +70,15 @@ public partial class MainWindow
         if (item?.Tag is not Workspace existing)
         {
             await OpenProfile(profile);
-            return;
         }
-        Tabs.SelectedItem = item;
-        Console.Focus();
-        if (existing.Session.State == SessionState.Offline && existing.Input.Mode == PromptMode.None)
-            await Connect(existing);
+        else
+        {
+            Tabs.SelectedItem = item;
+            Console.Focus();
+            if (existing.Session.State == SessionState.Offline && existing.Input.Mode == PromptMode.None)
+                await Connect(existing);
+        }
+        await RememberSavedSession(profile.Id);
     }
 
     private string ProfilePath() => storePath ??= File.Exists(Path.Combine(AppContext.BaseDirectory, "portable.flag"))
@@ -85,7 +91,10 @@ public partial class MainWindow
         try
         {
             string path = ProfilePath();
+            string recentPath = RecentSessionPath();
             saved = await Task.Run(() => ProfileStore.LoadSavedAsync(path));
+            recentSessions = await Task.Run(() => ReadRecentSessions(recentPath));
+            UpdateStartProfiles();
             savedLoadFailed = false;
         }
         catch (ProfileReadException)
@@ -196,6 +205,7 @@ public partial class MainWindow
             if (savedLoadFailed) throw SavedRecoveryRequired();
             string path = ProfilePath();
             saved = await Task.Run(() => ProfileStore.UpdateAsync(path, edit));
+            UpdateStartProfiles();
             tab.Report(tab.Stamp, result);
             return saved;
         }
