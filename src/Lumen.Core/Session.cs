@@ -46,15 +46,15 @@ public sealed class Session : IAsyncDisposable
     {
         encodingName = encoding;
         Encoding = TerminalEncoding.Get(encoding);
+        this.delays = delays ?? [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4),
+            TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30)];
+        if (this.delays.Length == 0 || this.delays.Any(delay => delay < TimeSpan.Zero))
+            throw new ArgumentException("At least one nonnegative retry delay is required.");
         Terminal = new(100, 30, history, encoding);
         Terminal.Reply += response =>
         {
             if (!Locked) Volatile.Read(ref active)?.Replies.Writer.TryWrite(response);
         };
-        this.delays = delays ?? [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4),
-            TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30)];
-        if (this.delays.Length == 0 || this.delays.Any(delay => delay < TimeSpan.Zero))
-            throw new ArgumentException("At least one nonnegative retry delay is required.");
     }
 
     public Encoding Encoding { get; }
@@ -414,7 +414,11 @@ public sealed class Session : IAsyncDisposable
         Changed?.Invoke();
     }
 
-    public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        Terminal.Dispose();
+    }
 
     private sealed class Link : IDisposable
     {

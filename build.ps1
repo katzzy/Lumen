@@ -1,6 +1,12 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([switch]$SkipTests, [switch]$ReadyToRun, [switch]$Offline)
+param(
+    [switch]$SkipTests,
+    [switch]$ReadyToRun,
+    [switch]$Offline,
+    [switch]$Installer,
+    [string]$InnoCompiler
+)
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -9,6 +15,21 @@ $variant = if ($ReadyToRun) { 'r2r' } else { 'release' }
 $release = Join-Path $dist $variant
 $staging = Join-Path $dist ('stage-' + [guid]::NewGuid().ToString('N'))
 $version = ([xml](Get-Content (Join-Path $root 'Directory.Build.props') -Raw)).Project.PropertyGroup.Version
+
+if ($Installer) {
+    if (!$InnoCompiler) {
+        $InnoCompiler = @(
+            (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    }
+    if (!$InnoCompiler -or !(Test-Path -LiteralPath $InnoCompiler -PathType Leaf)) {
+        throw 'Install Inno Setup 6.3 or newer, or pass -InnoCompiler with the path to ISCC.exe.'
+    }
+    $InnoCompiler = (Resolve-Path -LiteralPath $InnoCompiler).Path
+}
 
 function Invoke-Dotnet {
     $restoreOptions = @()
@@ -28,7 +49,7 @@ function Copy-RuntimeNotices([string]$publish, [string]$project) {
         'Microsoft.WindowsDesktop.App' = @('LICENSE')
     }
     $destination = Join-Path $publish 'notices'
-    New-Item -Type Directory -Path $destination | Out-Null
+    New-Item -Type Directory -Force -Path $destination | Out-Null
     foreach ($framework in $frameworks) {
         $filesToCopy = $files[$framework.name]
         if (!$filesToCopy) { continue }
@@ -64,8 +85,8 @@ function Copy-SshNotices([string]$publish, [string]$project) {
 try {
     Invoke-Dotnet build (Join-Path $root 'Lumen.slnx') --configuration Release
     if (!$SkipTests) {
-        $test = Join-Path $root 'tests/Lumen.Tests/bin/Release/net10.0-windows/Lumen.Tests.exe'
-        & $test | Tee-Object -FilePath (Join-Path $release 'tests.log') | Out-Host
+        $test = Join-Path $root 'tests/Lumen.Tests/bin/Release/net10.0-windows/Lumen.Tests.dll'
+        & dotnet $test | Tee-Object -FilePath (Join-Path $release 'tests.log') | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Automated checks failed ($LASTEXITCODE)" }
     }
     $project = Join-Path $root 'src/Lumen/Lumen.csproj'
@@ -89,9 +110,24 @@ try {
         $bytes = (Get-ChildItem -LiteralPath $publish -File -Recurse | Measure-Object Length -Sum).Sum
         [PSCustomObject]@{
             Archive = $archiveName
-            ZipBytes = (Get-Item -LiteralPath $archive).Length
+            PackageBytes = (Get-Item -LiteralPath $archive).Length
             InstalledBytes = $bytes
             SHA256 = (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
+            ReadyToRun = $ReadyToRun.IsPresent
+        }
+    }
+    if ($Installer) {
+        $payload = Join-Path $staging 'portable'
+        $baseName = "Lumen-$version-win-x64-setup"
+        $setup = Join-Path $staging "$baseName.exe"
+        $script = Join-Path $root 'installer/lumen.iss'
+        & $InnoCompiler /Qp "/DLumenVersion=$version" "/DPayloadDir=$payload" "/O$staging" "/F$baseName" $script | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)." }
+        $manifest += [PSCustomObject]@{
+            Archive = "$baseName.exe"
+            PackageBytes = (Get-Item -LiteralPath $setup).Length
+            InstalledBytes = ($manifest | Where-Object Archive -like '*-portable.zip').InstalledBytes
+            SHA256 = (Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant()
             ReadyToRun = $ReadyToRun.IsPresent
         }
     }

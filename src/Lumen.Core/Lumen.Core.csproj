@@ -1,3 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GhosttyDll>$(MSBuildThisFileDirectory)../../third-party/ghostty-vt/win-x64/ghostty-vt.dll</GhosttyDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(GhosttyDll)" Link="ghostty-vt.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../third-party/ghostty-vt/LICENSE" Link="notices/ghostty-vt-LICENSE" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="VerifyGhosttyDll" BeforeTargets="PrepareForBuild">
+    <GetFileHash Files="$(GhosttyDll)">
+      <Output TaskParameter="Hash" PropertyName="GhosttyDllHash" />
+    </GetFileHash>
+    <Error Condition="'$(GhosttyDllHash)' != '45E329AF07F076808694CB82AEA44495A7BF72CBA94D7217B288A2B7DEDF29F3'"
+           Text="The bundled libghostty-vt 1.0.2 Windows x64 DLL failed SHA-256 verification." />
+  </Target>
 </Project>

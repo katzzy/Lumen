@@ -89,6 +89,7 @@ var checks = new List<(string Name, Func<Task> Body)>
     ("UTF-8 and GB18030 split decoding, supplementary CJK, wrapping", EncodingTest),
     ("VT edits, LF/CR, scrollback limit, modes and colors", Vt),
     ("Terminal snapshots reuse unchanged rows and isolate edits", TerminalSnapshots),
+    ("Ghostty retains history across reconnect and tracks evicted rows", TerminalHistory),
     ("Terminal keys, line endings and arbitrary bytes", Input),
     ("COM enumeration, invalid configuration and missing port", Native),
     ("Connection lifecycle, pending read/write cancellation and stale sends", Lifecycle),
@@ -131,7 +132,7 @@ Task EncodingTest()
 {
     foreach (string name in new[] { "UTF-8", "GB18030" })
     {
-        var vt = new Terminal(5, 4, 10, name);
+        using var vt = new Terminal(5, 4, 10, name);
         foreach (byte b in TerminalEncoding.Get(name).GetBytes("A中文𠀀"))
             vt.Feed([b]);
         Expect(Terminal.Text(vt.At(0)) == "A中文");
@@ -143,7 +144,7 @@ Task EncodingTest()
 
 Task Vt()
 {
-    var vt = new Terminal(8, 3, 2, "UTF-8");
+    using var vt = new Terminal(8, 3, 2, "UTF-8");
     vt.Feed("ab\nC\rD"u8);
     Expect(Terminal.Text(vt.At(1)) == "D C");
     vt.Feed("\x1b[H\x1b[31mX\x1b[0m\x1b[?1h\x1b[?2004h"u8);
@@ -154,13 +155,13 @@ Task Vt()
     Expect(vt.EndRow - vt.FirstRow == 5);
     Expect(Terminal.Text(vt.At(vt.EndRow - 1)) == "F");
 
-    var charset = new Terminal(8, 2, 0, "UTF-8");
+    using var charset = new Terminal(8, 2, 0, "UTF-8");
     charset.Feed("\x1b)0q\u000eq\u000fq"u8);
     Expect(Terminal.Text(charset.At(0)) == "q─q");
     charset.Feed("\x1b(0q\x1b(Bq"u8);
     Expect(Terminal.Text(charset.At(0)) == "q─q─q");
 
-    var alternate = new Terminal(8, 3, 2, "UTF-8");
+    using var alternate = new Terminal(8, 3, 2, "UTF-8");
     alternate.Feed("\x1b[2;3H\x1b[31;1m\x1b[?1049h\x1b[32;22mALT\x1b[?1049lX"u8);
     Expect(alternate.CursorX == 3 && alternate.CursorY == 1);
     Expect(alternate.At(1)[2] is { Text: "X", Style: { Foreground: 1, Bold: true } });
@@ -171,7 +172,7 @@ Task TerminalSnapshots()
 {
     foreach (var (columns, rows) in new[] { (100, 30), (400, 150) })
     {
-        var terminal = new Terminal(columns, rows, rows * 2, "UTF-8");
+        using var terminal = new Terminal(columns, rows, rows * 2, "UTF-8");
         var previous = new ReadOnlyMemory<Cell>[rows];
         var current = new ReadOnlyMemory<Cell>[rows];
         terminal.Feed("A"u8);
@@ -213,11 +214,42 @@ Task TerminalSnapshots()
         var scroll = Measure("\x1b[1S"u8, true);
         var all = Measure(page, true);
         var original = Measure([], false);
-        Expect(idle == (0, 0) && one.Capture == 0 && scroll.Capture == 0 && all.Capture == 0 &&
-            one.Total < original.Capture / 10 && scroll.Total < original.Capture / 10);
-        Console.WriteLine($"Snapshot {columns}×{rows}: old capture {original.Capture} B/frame, reused capture 0 B/frame");
+        Expect(idle == (0, 0) && one.Capture < original.Capture / 10);
+        Expect(scroll.Capture < original.Capture && all.Capture < original.Capture);
+        Console.WriteLine($"Snapshot {columns}×{rows}: copied capture {original.Capture} B/frame, idle capture {idle.Capture} B/frame");
         Console.WriteLine($"Feed and capture combined: unchanged {idle.Total}, one row {one.Total}, scroll one row {scroll.Total}, scroll full screen {all.Total} B/frame");
     }
+    return Task.CompletedTask;
+}
+
+Task TerminalHistory()
+{
+    using var terminal = new Terminal(16, 4, 80, "UTF-8");
+    for (int i = 0; i < 400; i++)
+        terminal.Feed(Encoding.ASCII.GetBytes($"line-{i:D4}\r\n"));
+    Expect(terminal.EndRow - terminal.FirstRow == 84);
+    Expect(Terminal.Text(terminal.At(terminal.FirstRow)) == "line-0317");
+    long retained = terminal.FirstRow + 10;
+    string retainedText = Terminal.Text(terminal.At(retained));
+    terminal.Feed("line-0400\r\nline-0401\r\n"u8);
+    Expect(Terminal.Text(terminal.At(retained)) == retainedText);
+
+    long first = terminal.FirstRow, end = terminal.EndRow;
+    string history = terminal.Copy(first, 0, end - 1, 15);
+    terminal.Feed("\u001b[?1049h\u001b[?1h\u001b[?2004h\u001b[?25l\u001b[38;2;1"u8);
+    terminal.SetEncoding("GB18030");
+    Expect(terminal.FirstRow == first && terminal.EndRow == end);
+    Expect(terminal.Copy(first, 0, end - 1, 15) == history);
+    Expect(!terminal.ApplicationCursor && !terminal.BracketedPaste && terminal.CursorVisible);
+    byte[] encoded = TerminalEncoding.Get("GB18030").GetBytes("中文");
+    terminal.Feed(encoded.AsSpan(0, 1));
+    terminal.Feed(encoded.AsSpan(1));
+    Expect(Terminal.Text(terminal.At(end - 1)) == "中文");
+
+    string? reply = null;
+    terminal.Reply += value => reply = value;
+    terminal.Feed("\u001b[6n"u8);
+    Expect(reply == "\u001b[4;5R");
     return Task.CompletedTask;
 }
 

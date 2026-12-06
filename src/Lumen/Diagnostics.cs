@@ -379,7 +379,7 @@ public partial class MainWindow
 
     private static void CheckTextSearch()
     {
-        var terminal = new Terminal(10, 2, 0, "UTF-8");
+        using var terminal = new Terminal(10, 2, 0, "UTF-8");
         terminal.Feed("好x x\r\nX"u8);
         if (FindText(terminal, "x", 0, -1, reverse: false) != new TextMatch(0, 2, 2) ||
             FindText(terminal, "X", 0, 2, reverse: false) != new TextMatch(0, 4, 4) ||

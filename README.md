@@ -2,15 +2,16 @@
 
 [简体中文](README.zh-CN.md) · [Downloads](https://github.com/katzzy/Lumen/releases) · [MIT License](LICENSE)
 
-Lumen is a native Windows x64 serial and SSH terminal built with C#, .NET 10, and WPF. Each tab has its own connection, terminal history, and session settings.
+Lumen is a native Windows x64 serial and SSH terminal built with C#, .NET 10, and WPF. Each tab has its own connection, terminal history, and session settings. Terminal emulation uses the bundled libghostty-vt Windows x64 DLL.
 
 ## Install
 
-Download a ZIP from [GitHub Releases](https://github.com/katzzy/Lumen/releases), extract it, and run `Lumen.exe`.
+Download the installer or a ZIP from [GitHub Releases](https://github.com/katzzy/Lumen/releases). Run the `setup.exe` download to install Lumen for your Windows account. For either ZIP, extract it and run `Lumen.exe`.
 
 | Package | Runtime | Session profiles |
 | --- | --- | --- |
 | `portable` | Included | `data/sessions.json` next to the executable. Extract to a writable directory. |
+| `setup` | Included | `%LOCALAPPDATA%/Lumen2/sessions.json` |
 | `light` | Requires .NET 10 Desktop Runtime (x64) | `%LOCALAPPDATA%/Lumen2/sessions.json` |
 
 For Windows version requirements, see [Microsoft's .NET support matrix](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions).
@@ -72,20 +73,20 @@ dotnet run --project src/Lumen/Lumen.csproj -c Release
 dotnet run --project tests/Lumen.Tests/Lumen.Tests.csproj -c Release
 ```
 
-Run `./build.ps1` to build, run the test harness, and create both ZIP variants, `SHA256SUMS.txt`, and `packages.json` in `artifacts/release`. Use `-Offline` when dependencies and runtime packs are already cached. Run `./scripts/verify.ps1` to smoke-test and benchmark the packaged app. Pass `-BaselineZip` to compare with an older build.
+Run `./build.ps1` to build, run the test harness, and create both ZIP variants, `SHA256SUMS.txt`, and `packages.json` in `artifacts/release`. Use `-Offline` when dependencies and runtime packs are already cached. Pass `-Installer` to also create the per-user Windows installer with Inno Setup 6.3 or newer. Pass `-InnoCompiler` if `ISCC.exe` is in a custom location. Run `./scripts/verify.ps1` to smoke-test and benchmark the packaged app. Pass `-BaselineZip` to compare with an older build.
 
 ## Source layout
 
 | Path | Responsibility |
 | --- | --- |
 | `src/Lumen` | WPF application. `MainWindow.*.cs` covers tabs, menus, profiles, search, and rendering updates. `TerminalView.cs` draws terminal output. `Theme/` holds shared styles and vector graphics. |
-| `src/Lumen.Core` | Transport interfaces, session lifecycle, terminal emulation, profile storage, and XMODEM/YMODEM. Start with `Session.cs`, `Terminal.cs`, and `Terminal.Parser.cs`. |
+| `src/Lumen.Core` | Transport interfaces, session lifecycle, terminal emulation, profile storage, and XMODEM/YMODEM. Start with `Session.cs`, `Terminal.cs`, and `GhosttyTerminal.cs`. |
 | `src/Lumen.Serial` | Windows COM enumeration, configuration, and asynchronous I/O. |
 | `src/Lumen.Ssh` | SSH.NET transport, remote PTY sizing, and host key verification. |
 | `tests/Lumen.Tests` | Console-based regression harness for the terminal, connections, profiles, and file transfers. |
 | `tests/Lumen.Bench` | Benchmark harness used by the package verification script. |
 
-Both transports implement `IConnection`. A `Session` owns the connection lifecycle and routes incoming bytes to the terminal or an active file transfer. The WPF terminal view draws from row snapshots, reusing unchanged rows between frames.
+The bundled libghostty-vt release and license are recorded in `third-party/ghostty-vt`. Both transports implement `IConnection`. A `Session` owns the connection lifecycle and routes incoming bytes to the terminal or an active file transfer. The WPF terminal view draws from row snapshots, reusing unchanged rows between frames.
 
 For bug reports or pull requests, include steps to reproduce the behavior and the relevant test or verification results.
 

@@ -2,15 +2,16 @@
 
 [English](README.md) · [下载](https://github.com/katzzy/Lumen/releases) · [MIT 许可证](LICENSE)
 
-Lumen 是原生 Windows x64 串口与 SSH 终端，使用 C#、.NET 10 和 WPF 开发。每个标签页都有独立的连接、终端历史和会话设置。
+Lumen 是原生 Windows x64 串口与 SSH 终端，使用 C#、.NET 10 和 WPF 开发。每个标签页都有独立的连接、终端历史和会话设置。终端仿真使用随程序发布的 Windows x64 版 libghostty-vt。
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/katzzy/Lumen/releases) 下载 ZIP，解压后运行 `Lumen.exe`。
+从 [GitHub Releases](https://github.com/katzzy/Lumen/releases) 下载安装版或 ZIP。运行 `setup.exe` 可为当前 Windows 用户安装 Lumen。使用 ZIP 时，先解压，再运行 `Lumen.exe`。
 
 | 发布包 | 运行时 | 会话配置 |
 | --- | --- | --- |
 | `portable` 便携包 | 自带运行时 | 保存到程序目录下的 `data/sessions.json`，请解压到可写目录。 |
+| `setup` 安装版 | 自带运行时 | 保存到 `%LOCALAPPDATA%/Lumen2/sessions.json`。 |
 | `light` 轻量包 | 需要 .NET 10 Desktop Runtime（x64） | 保存到 `%LOCALAPPDATA%/Lumen2/sessions.json`。 |
 
 Windows 系统要求见 [Microsoft 的 .NET 支持矩阵](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)。
@@ -72,20 +73,20 @@ dotnet run --project src/Lumen/Lumen.csproj -c Release
 dotnet run --project tests/Lumen.Tests/Lumen.Tests.csproj -c Release
 ```
 
-运行 `./build.ps1` 可构建、执行测试，并在 `artifacts/release` 生成两个 ZIP、`SHA256SUMS.txt` 和 `packages.json`。依赖与运行时包已缓存时可使用 `-Offline`。运行 `./scripts/verify.ps1` 可对发布包执行界面冒烟测试和性能验证，也可传入 `-BaselineZip` 与旧版比较。
+运行 `./build.ps1` 可构建、执行测试，并在 `artifacts/release` 生成两个 ZIP、`SHA256SUMS.txt` 和 `packages.json`。依赖与运行时包已缓存时可使用 `-Offline`。加上 `-Installer` 可使用 Inno Setup 6.3 或更新版本构建当前用户安装版。如果 `ISCC.exe` 位于自定义路径，可通过 `-InnoCompiler` 指定。运行 `./scripts/verify.ps1` 可对发布包执行界面冒烟测试和性能验证，也可传入 `-BaselineZip` 与旧版比较。
 
 ## 代码结构
 
 | 路径 | 职责 |
 | --- | --- |
 | `src/Lumen` | WPF 应用。标签、菜单、配置、搜索和刷新逻辑在 `MainWindow.*.cs` 中，`TerminalView.cs` 绘制终端，`Theme/` 集中管理样式和矢量图形。 |
-| `src/Lumen.Core` | 连接接口、会话生命周期、终端模拟、配置存储与 XMODEM/YMODEM。可从 `Session.cs`、`Terminal.cs` 和 `Terminal.Parser.cs` 开始阅读。 |
+| `src/Lumen.Core` | 连接接口、会话生命周期、终端模拟、配置存储与 XMODEM/YMODEM。可从 `Session.cs`、`Terminal.cs` 和 `GhosttyTerminal.cs` 开始阅读。 |
 | `src/Lumen.Serial` | Windows COM 端口枚举、配置与异步读写。 |
 | `src/Lumen.Ssh` | 基于 SSH.NET 的 SSH 连接、远程 PTY 尺寸同步和主机密钥验证。 |
 | `tests/Lumen.Tests` | 命令行回归测试，覆盖终端、连接、配置和文件传输。 |
 | `tests/Lumen.Bench` | 发布包验证脚本使用的性能测试程序。 |
 
-串口和 SSH 均实现 `IConnection`。`Session` 管理连接生命周期，并将接收字节交给终端或正在运行的文件传输。WPF 终端视图通过行快照绘制，刷新时复用内容未变的行。
+libghostty-vt 的版本与许可证位于 `third-party/ghostty-vt`。串口和 SSH 均实现 `IConnection`。`Session` 管理连接生命周期，并将接收字节交给终端或正在运行的文件传输。WPF 终端视图通过行快照绘制，刷新时复用内容未变的行。
 
 提交缺陷报告或拉取请求时，请附上复现步骤和相关测试结果。
 
