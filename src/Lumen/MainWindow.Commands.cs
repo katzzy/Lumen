@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using Lumen.Core;
@@ -21,11 +22,18 @@ public partial class MainWindow
         {
             commands.AddRange(actions.Select(action => new SessionCommand(group, action.Label, action.Execute)));
         }
+        void AddSavedSessions()
+        {
+            foreach (var profile in saved)
+                commands.Add(new SessionCommand("Saved sessions", profile.Name,
+                    () => OpenSavedProfile(profile), profile.Ssh is null ? "COM" : "SSH"));
+        }
 
         if (tab.IsStart)
         {
+            AddSavedSessions();
             Add("Sessions",
-                Command("Saved sessions…", () => OpenMenu(ToolsButton, SavedSessionsMenu(tab))),
+                Command("Manage saved sessions…", () => OpenMenu(StartSavedButton, SavedSessionsMenu(tab))),
                 Command("Open SSH in terminal", BeginSshShell),
                 new("Open memory demo", OpenDemo));
             Add("Connection", new MenuCommand("Session settings…", () => EditSessionSettings(tab)),
@@ -84,9 +92,10 @@ public partial class MainWindow
         if (tab.Script is not null) Add("Automation", Command("Cancel script", () => tab.Script?.Cancel()));
 
         Add("Sessions",
-            Command("Saved sessions…", () => OpenMenu(ToolsButton, SavedSessionsMenu(tab))),
+            Command("Manage saved sessions…", () => OpenMenu(ToolsButton, SavedSessionsMenu(tab), PlacementMode.Top)),
             Command("Open SSH in terminal", BeginSshShell),
             new("Open memory demo", OpenDemo));
+        AddSavedSessions();
         return commands.ToArray();
     }
 

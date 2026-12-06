@@ -413,9 +413,9 @@ public partial class MainWindow
             throw new InvalidOperationException("Escape did not dismiss Session commands.");
 
         ToolsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        CommandQuery.Text = "saved sessions";
-        if (CommandList.SelectedItem is not SessionCommand { Label: "Saved sessions…" })
-            throw new InvalidOperationException("Session commands did not select the filtered entry.");
+        CommandQuery.Text = "manage";
+        if (CommandList.SelectedItem is not SessionCommand { Label: "Manage saved sessions…" })
+            throw new InvalidOperationException("Session commands did not select the filtered management entry.");
         Press(Key.Enter);
         await Until(() => !CommandsOverlay.IsVisible && openMenu is { IsOpen: true });
         if (openMenu!.PlacementTarget != ToolsButton ||
@@ -510,19 +510,15 @@ public partial class MainWindow
         var tab = (TabItem)Tabs.SelectedItem;
         CheckSelectionLine(tab, selected: true);
         CheckLabelAlignment(tab, "title");
-        FrameworkElement[] controls = [AppMark, tab, NewButton, ToolsButton, MaximizeButton];
+        FrameworkElement[] controls = [AppMark, tab, NewButton, MaximizeButton];
         foreach (var control in controls)
         {
             var center = control.TranslatePoint(new Point(control.ActualWidth / 2, control.ActualHeight / 2), TitleBar);
             if (Math.Abs(center.Y - TitleBar.ActualHeight / 2) > 1.5)
                 throw new InvalidOperationException($"Title bar alignment drifted: {control.Name} at {center.Y:F1}.");
         }
-        double newButtonRight = NewButton.TranslatePoint(new Point(NewButton.ActualWidth, 0), TitleBar).X;
-        if (newButtonRight > ToolsButton.TranslatePoint(new Point(0, 0), TitleBar).X)
-            throw new InvalidOperationException("The new-session and menu buttons overlap.");
         foreach (var button in CaptionControls.Children.OfType<Button>())
             CheckCaptionButton(button, TitleBar.ActualHeight);
-        CheckCaptionButton(ToolsButton, TitleBar.ActualHeight);
         CheckCaptionButton(NewButton, TitleBar.ActualHeight);
     }
 
@@ -678,6 +674,14 @@ public partial class MainWindow
                 throw new InvalidOperationException("The Start page did not show an initial sample of saved profiles.");
             await RenderWait();
             Capture(Path.Combine(output, "start-saved-profiles.png"), dpi);
+            ToolsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await RenderWait();
+            if (saved.Length == 0 || CommandList.Items.OfType<SessionCommand>()
+                    .Count(command => command.Group == "Saved sessions") != saved.Length)
+                throw new InvalidOperationException("Start commands should list each saved session as its own row.");
+            Capture(Path.Combine(output, "start-commands.png"), dpi);
+            CloseCommands();
+            await RenderWait();
             StartSavedButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(() => openMenu is { IsOpen: true });
             var menu = openMenu!;

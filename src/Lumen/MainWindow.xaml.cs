@@ -108,9 +108,8 @@ public partial class MainWindow : Window
         _ = Dispatcher.InvokeAsync(() =>
         {
             tabLayoutRequested = false;
-            double room = Math.Floor(TitleBar.ActualWidth - CaptionControls.ActualWidth - ToolsButton.ActualWidth -
-                ToolsButton.Margin.Right - HomeButton.ActualWidth - HomeButton.Margin.Right - NewButton.ActualWidth);
-            if (RemoteFilesButton.IsVisible) room -= RemoteFilesButton.ActualWidth + RemoteFilesButton.Margin.Right;
+            double room = Math.Floor(TitleBar.ActualWidth - CaptionControls.ActualWidth -
+                HomeButton.ActualWidth - HomeButton.Margin.Right - NewButton.ActualWidth - NewButton.Margin.Right);
             var items = VisibleSessionTabs().ToArray();
             if (items.Length == 0) return;
             const double maxWidth = 220;
@@ -178,6 +177,7 @@ public partial class MainWindow : Window
         }
         if (Keyboard.Modifiers != ModifierKeys.Control) return;
         if (e.Key == Key.F) { CloseCommands(); OpenFind(); e.Handled = true; }
+        if (e.Key == Key.K && active is { IsStart: true } start) { CloseCommands(); ShowCommands(start); e.Handled = true; }
         if (e.Key == Key.T) { CloseCommands(); NewClick(this, e); e.Handled = true; }
         if (e.Key == Key.W && Tabs.SelectedItem is TabItem item)
         {
