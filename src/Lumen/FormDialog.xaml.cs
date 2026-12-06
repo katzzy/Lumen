@@ -45,7 +45,16 @@ internal sealed partial class FormDialog : Window
     public static FormDialog CreateConfirmation(Window owner, string title, string message, string action, string? alternate = null)
     {
         var dialog = new FormDialog(owner, title, 420);
-        dialog.Fields.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap });
+        var messageText = new TextBlock
+        {
+            Text = message,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13.5,
+            LineHeight = 21,
+            Margin = new Thickness(0, 2, 0, 8)
+        };
+        messageText.SetResourceReference(TextBlock.ForegroundProperty, "InkSoft");
+        dialog.Fields.Children.Add(messageText);
         dialog.AcceptButton.Content = action;
         dialog.AcceptButton.IsDefault = false;
         dialog.CancelButton.IsDefault = true;

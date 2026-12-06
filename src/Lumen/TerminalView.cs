@@ -12,16 +12,16 @@ namespace Lumen;
 
 public sealed class TerminalView : FrameworkElement
 {
-    private const double Padding = 14, ScrollWidth = 13, FontSize = 14.5, CellHeight = 22;
+    private const double Padding = 16, ScrollWidth = 10, FontSize = 14.5, CellHeight = 23;
     private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("en-US");
-    private static readonly Typeface Normal = new(new FontFamily("Consolas, Microsoft YaHei UI, SimSun"),
+    private static readonly Typeface Normal = new(new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI, SimSun"),
         FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private static readonly Typeface Bold = new(Normal.FontFamily, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
-    private readonly Brush Background = ThemeBrush("Surface", 0x19191c);
-    private readonly Brush Selection = ThemeBrush("TerminalSelection", 0x5a4538);
-    private readonly Brush Foreground = ThemeBrush("Ink", 0xefebe6);
-    private readonly Brush Muted = ThemeBrush("Muted", 0xb3adb2);
-    private readonly Brush FocusBrush = ThemeBrush("Accent", 0xe1b98a);
+    private readonly Brush Background = ThemeBrush("Surface", 0x101014);
+    private readonly Brush Selection = ThemeBrush("TerminalSelection", 0x4c3a28);
+    private readonly Brush Foreground = ThemeBrush("Ink", 0xf4f0ea);
+    private readonly Brush Muted = ThemeBrush("Muted", 0x948e86);
+    private readonly Brush FocusBrush = ThemeBrush("Accent", 0xe9b87c);
     private readonly Pen CursorPen;
     private static readonly int[] Palette = [0x1a1f29, 0xf4808a, 0x80d7aa, 0xe8c579, 0x8cacf9, 0xdca0ef,
         0x71d9dd, 0xe1e9f4, 0x75829a, 0xff9fa8, 0x9ee8be, 0xffdd9d, 0xa4bdff, 0xe9baf5, 0x97f0ed, 0xffffff];
@@ -53,7 +53,7 @@ public sealed class TerminalView : FrameworkElement
 
     public TerminalView()
     {
-        CursorPen = new Pen(FocusBrush, 1);
+        CursorPen = new Pen(FocusBrush, 1.4);
         Focusable = true;
         ClipToBounds = true;
         InputMethod.SetIsInputMethodEnabled(this, true);
@@ -320,9 +320,11 @@ public sealed class TerminalView : FrameworkElement
                 {
                     Point point = Position(cursorColumn, (int)visible);
                     if (IsKeyboardFocused)
-                        context.DrawRectangle(FocusBrush, null, new Rect(point.X, point.Y + CellHeight - 3, cellWidth, 2));
+                        context.DrawRoundedRectangle(FocusBrush, null,
+                            new Rect(point.X, point.Y + CellHeight - 4, cellWidth, 2), 1, 1);
                     else
-                        context.DrawRectangle(null, CursorPen, new Rect(point.X, point.Y + 1, cellWidth, CellHeight - 3));
+                        context.DrawRoundedRectangle(null, CursorPen,
+                            new Rect(point.X + 0.5, point.Y + 1, cellWidth - 1, CellHeight - 3), 3, 3);
                 }
             }
         }
@@ -343,7 +345,7 @@ public sealed class TerminalView : FrameworkElement
                 var position = Position(0, start + lines.Length - 1);
                 string before = lines[^1] + local.Input[..local.Cursor];
                 double width = Label(before, Foreground, false, false, cache: false).WidthIncludingTrailingWhitespace;
-                context.DrawRectangle(FocusBrush, null, new Rect(position.X + width, position.Y + CellHeight - 3, cellWidth, 2));
+                context.DrawRoundedRectangle(FocusBrush, null, new Rect(position.X + width, position.Y + CellHeight - 4, cellWidth, 2), 1, 1);
             }
         }
         context.Pop();

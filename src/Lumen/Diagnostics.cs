@@ -48,13 +48,13 @@ public partial class MainWindow
                 Capture(Path.Combine(output, "empty.png"), dpi.PixelsPerInchX);
                 NewButton.Focus();
                 await RenderWait();
-                CheckCaptionButton(NewButton, 30);
+                CheckCaptionButton(NewButton, TitleBar.ActualHeight);
                 Capture(Path.Combine(output, "start-focus.png"), dpi.PixelsPerInchX);
                 var tip = new ToolTip { PlacementTarget = NewButton, Content = NewButton.ToolTip, IsOpen = true };
                 try
                 {
                     await Until(() => tip.IsVisible && tip.ActualWidth > 0);
-                    CheckCorners(tip.Template.FindName("TipSurface", tip) as Border, "ControlCorners");
+                    CheckCorners(tip.Template.FindName("TipSurface", tip) as Border, "CardCorners");
                     Capture(tip, Path.Combine(output, "new-session-tooltip.png"), dpi.PixelsPerInchX);
                 }
                 finally { tip.IsOpen = false; }
@@ -522,16 +522,17 @@ public partial class MainWindow
             throw new InvalidOperationException("The new-session and menu buttons overlap.");
         foreach (var button in CaptionControls.Children.OfType<Button>())
             CheckCaptionButton(button, TitleBar.ActualHeight);
-        CheckCaptionButton(ToolsButton, 30);
-        CheckCaptionButton(NewButton, 30);
+        CheckCaptionButton(ToolsButton, TitleBar.ActualHeight);
+        CheckCaptionButton(NewButton, TitleBar.ActualHeight);
     }
 
     private static void CheckSelectionLine(TabItem tab, bool selected)
     {
-        if (tab.Template.FindName("TabSurface", tab) is not Border { Background: SolidColorBrush { Color.A: 0 } } ||
-            tab.Template.FindName("SelectionLine", tab) is not Border { Height: 2 } line ||
-            line.Visibility != (selected ? Visibility.Visible : Visibility.Hidden))
-            throw new InvalidOperationException("Session selection should use only a two-pixel underline.");
+        if (tab.Template.FindName("TabSurface", tab) is not Border { Height: 34 } surface ||
+            surface.Background is not SolidColorBrush background ||
+            (background.Color.A > 0) != selected ||
+            surface.CornerRadius != new CornerRadius(7))
+            throw new InvalidOperationException("Session selection should fill only the active tab's rounded chip.");
     }
 
     private static void CheckActionPair(Button first, Button second)
@@ -553,12 +554,15 @@ public partial class MainWindow
 
     private static void CheckCaptionButton(Button button, double hitHeight)
     {
-        if (button.Template.FindName("CaptionSurface", button) is not Border surface ||
-            surface.CornerRadius != default || button.FocusVisualStyle is not null ||
-            Math.Abs(surface.ActualWidth - 32) > 1 || Math.Abs(surface.ActualHeight - 30) > 1 ||
+        if (button.Template.FindName("CaptionSurface", button) is not Border surface)
+            throw new InvalidOperationException("Caption controls should expose their shared highlight surface.");
+        if (surface.CornerRadius != new CornerRadius(6) || button.FocusVisualStyle is not null ||
+            Math.Abs(surface.ActualWidth - 34) > 1 || Math.Abs(surface.ActualHeight - 32) > 1 ||
             Math.Abs(button.ActualHeight - hitHeight) > 1 ||
             button.Content is not System.Windows.Shapes.Path { Data: not null })
-            throw new InvalidOperationException("Caption controls should use the shared rectangular highlight and retain their hit area.");
+            throw new InvalidOperationException($"Caption controls should use the shared rounded highlight and retain their hit area. " +
+                $"name={button.Name} size={surface.ActualWidth:F1}x{surface.ActualHeight:F1} corners={surface.CornerRadius} " +
+                $"height={button.ActualHeight:F1}/{hitHeight:F1} focus={button.FocusVisualStyle} content={button.Content?.GetType().Name}");
         var center = surface.TranslatePoint(new Point(surface.ActualWidth / 2, surface.ActualHeight / 2), button);
         if (Math.Abs(center.X - button.ActualWidth / 2) > 1 || Math.Abs(center.Y - button.ActualHeight / 2) > 1)
             throw new InvalidOperationException("The caption highlight is not centered over the glyph.");
@@ -610,8 +614,9 @@ public partial class MainWindow
     {
         if (dialog.WindowStyle != WindowStyle.None || dialog.Template.FindName("DialogCaption", dialog) is not Border caption ||
             dialog.Template.FindName("DialogFrame", dialog) is not Border frame ||
-            !ReferenceEquals(caption.Background, frame.Background) || caption.BorderThickness != new Thickness(0))
-            throw new InvalidOperationException("The title and body should share a continuous dialog background.");
+            !ReferenceEquals(caption.Background, frame.Background) ||
+            caption.BorderThickness is not { Left: 0, Top: 0, Right: 0, Bottom: 1 })
+            throw new InvalidOperationException("The title and body should share a continuous dialog background with a single hairline.");
         CheckCaptionButton((Button)dialog.Template.FindName("DialogClose", dialog), caption.ActualHeight);
         return frame;
     }
